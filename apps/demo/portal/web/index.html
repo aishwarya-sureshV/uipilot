@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <!--
+    If you are serving your web app in a path other than the root, change the
+    href value below to reflect the base path you are serving from.
+
+    The path provided below has to start and end with a slash "/" in order for
+    it to work correctly.
+
+    For more details:
+    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
+
+    This is a placeholder for base href that will be replaced by the value of
+    the `--base-href` argument provided to `flutter build`.
+  -->
+  <base href="$FLUTTER_BASE_HREF">
+
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="description" content="A new Flutter project.">
+
+  <!--
+    Uncomment the tag below to lay the app out underneath the parts of the
+    screen that the device obstructs, such as a display cutout, the rounded
+    corners of the screen, or a home indicator.
+
+    Without it, the browser keeps the app clear of them, and `SafeArea` and
+    `MediaQuery.paddingOf` report no padding. With it, the app covers the whole
+    screen, and it is up to the app to keep its own content out of the way,
+    which is what `SafeArea` is for.
+  -->
+  <!-- <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover"> -->
+
+  <!-- iOS meta tags & icons -->
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="omni_portal">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+
+  <!-- Favicon -->
+  <link rel="icon" type="image/png" href="favicon.png"/>
+
+  <title>Omni Portal</title>
+  <link rel="manifest" href="manifest.json">
+</head>
+<body>
+  <!--
+    You can customize the "flutter_bootstrap.js" script.
+    This is useful to provide a custom configuration to the Flutter loader
+    or to give the user feedback during the initialization process.
+
+    For more details:
+    * https://docs.flutter.dev/platform-integration/web/initialization
+  -->
+  <script>
+  // Auth bootstrap runs BEFORE Flutter loads: PKCE bounce, token exchange, token check.
+  // Flutter only ever talks to the API through window.omniApi (dart:js_interop, no pub deps).
+  const AUTH = 'http://localhost:4200';
+  const b64url = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const rand = () => b64url(crypto.getRandomValues(new Uint8Array(32)));
+
+  async function bounce() {
+    const verifier = rand(), state = rand();
+    const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+    sessionStorage.setItem('pkce_verifier', verifier);
+    sessionStorage.setItem('pkce_state', state);
+    sessionStorage.setItem('return_to', location.pathname + location.hash);
+    const q = new URLSearchParams({ client_id: 'portal', redirect_uri: location.origin + '/', state, code_challenge: challenge, code_challenge_method: 'S256' });
+    location.href = AUTH + '/authorize?' + q;
+  }
+
+  window.omniApi = async (method, path) => {
+    const r = await fetch(path, { method, headers: { authorization: 'Bearer ' + localStorage.getItem('omni_token') } });
+    if (r.status === 401) throw new Error('unauthorized');
+    if (!r.ok) throw new Error('http ' + r.status);
+    return r.text();
+  };
+  window.omniRelogin = () => { localStorage.removeItem('omni_token'); bounce(); };
+  window.omniUser = () => localStorage.getItem('omni_user') || '';
+
+  (async () => {
+    const q = new URLSearchParams(location.search);
+    if (q.get('code')) {
+      if (q.get('state') !== sessionStorage.getItem('pkce_state')) { document.body.textContent = 'State mismatch'; return; }
+      const r = await fetch(AUTH + '/token', { method: 'POST', body: new URLSearchParams({ code: q.get('code'), code_verifier: sessionStorage.getItem('pkce_verifier') }) });
+      if (!r.ok) { document.body.textContent = 'Token exchange failed'; return; }
+      localStorage.setItem('omni_token', (await r.json()).access_token);
+      history.replaceState(null, '', sessionStorage.getItem('return_to') || '/');
+    }
+    const t = localStorage.getItem('omni_token');
+    const me = t && await fetch('/api/me', { headers: { authorization: 'Bearer ' + t } });
+    if (!me || !me.ok) { localStorage.removeItem('omni_token'); return bounce(); }
+    localStorage.setItem('omni_user', (await me.json()).user);
+    const s = document.createElement('script');
+    s.src = 'flutter_bootstrap.js';
+    document.body.appendChild(s);
+  })();
+  </script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+{
+  "name": "@omniqa/demo-apps",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "node server.ts", "build:portal": "cd ../portal && flutter build web --no-web-resources-cdn" }
+}
