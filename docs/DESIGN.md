@@ -14,7 +14,7 @@ Toolchain found on this machine: Node 26.8, npm 11, git, Flutter (`/opt/homebrew
 | TS execution | SDK compiled with `tsc` to `dist/` (it's a package). Lane `.ts` runs on **Node 26 native type stripping** — no ts-node/tsx. | Fewer deps. Constraint: lane code uses erasable TS only (no `enum`, no parameter properties). `tsc --noEmit` still type-checks. |
 | `.env` loading | `process.loadEnvFile()` (stdlib) | No `dotenv` dependency. |
 | Config validation | ~30-line hand-rolled reader, not zod | Flat string env vars; a schema library buys nothing here. |
-| Vision | **[changed 2026-12-01, at your request]** the Claude Code CLI in headless mode: `claude -p --model claude-haiku-5-5 --effort medium`, image sent inline as a stream-json user message, no tools, no session persistence, no settings sources. *Previously* Midscene + local Ollama `qwen2.5vl` (kept in git history: 4k-context Modelfile took reads from 223 s to ~10 s). | One dependency fewer (Midscene removed) and one code path for all three vision jobs. Trade-off: **no longer localhost-only** — captchas and fallback screenshots are sent to Anthropic under the CLI's logged-in account. Vision stays the *last* locator fallback and the captcha reader, never the primary path. |
+| Vision | **[changed 2026-12-01, at your request]** the Claude Code CLI in headless mode: `claude -p --model claude-haiku-4-5 --effort low`, image sent inline as a stream-json user message, no tools, no session persistence, no settings sources. *Previously* Midscene + local Ollama `qwen2.5vl` (kept in git history: 4k-context Modelfile took reads from 223 s to ~10 s). | One dependency fewer (Midscene removed) and one code path for all three vision jobs. Trade-off: **no longer localhost-only** — captchas and fallback screenshots are sent to Anthropic under the CLI's logged-in account. Vision stays the *last* locator fallback and the captcha reader, never the primary path. |
 | Concurrency | One cucumber worker per lane run (no `--parallel` in v0) | Session banking + one context per persona is trivially correct single-process. Parallel needs a file lock on the bank — noted as upgrade path, not built. |
 
 ---
@@ -252,8 +252,8 @@ Persona resolution lives in `config.ts` (`loadConfig` for the active one, `resol
 | `OMNIQA_KEEP_BROWSER_ON_FAIL` | `0` | |
 | `OMNIQA_VISION` | `on` | |
 | `OMNIQA_VISION_CLI` | `claude` | if vision on (CLI must be logged in: `claude auth login`) |
-| `OMNIQA_VISION_MODEL` | `claude-haiku-5-5` | |
-| `OMNIQA_VISION_EFFORT` | `medium` (low/medium/high/xhigh/max, validated) | |
+| `OMNIQA_VISION_MODEL` | `claude-haiku-4-5` | |
+| `OMNIQA_VISION_EFFORT` | `low` (low/medium/high/xhigh/max, validated) | |
 | `OMNIQA_VISION_TIMEOUT_MS` | `60000` | |
 
 Refusal format (all problems at once, not first-only):

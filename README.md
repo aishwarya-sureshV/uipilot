@@ -4,7 +4,7 @@ UI-automation SDK (`@omniqa/sdk`: cucumber-js + Playwright + TypeScript) plus a 
 
 ```bash
 npm install && npx playwright install chromium
-claude auth login                               # vision = `claude -p` (Haiku 5.5, medium effort); captchas are sent to Anthropic
+claude auth login                               # vision = `claude -p` (Haiku 4.5, low effort); captchas are sent to Anthropic
 (cd apps/demo/portal && flutter build web --no-web-resources-cdn)
 DEMO_CAPTCHA_REJECT_FIRST=1 npm run demo:apps   # auth :4200, portal :4100
 cp lanes/demo/.env.example lanes/demo/.env

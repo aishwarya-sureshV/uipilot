@@ -91,8 +91,8 @@ export function loadConfig(root = process.cwd(), env: NodeJS.ProcessEnv = proces
     keepBrowserOnFail: bool('OMNIQA_KEEP_BROWSER_ON_FAIL', false),
     vision: bool('OMNIQA_VISION', true),
     visionCli: env.OMNIQA_VISION_CLI || 'claude',
-    visionModel: env.OMNIQA_VISION_MODEL || 'claude-haiku-5-5',
-    visionEffort: env.OMNIQA_VISION_EFFORT || 'medium',
+    visionModel: env.OMNIQA_VISION_MODEL || 'claude-haiku-4-5',
+    visionEffort: env.OMNIQA_VISION_EFFORT || 'low',
     visionTimeoutMs: num('OMNIQA_VISION_TIMEOUT_MS', 60_000),
   };
   if (!['low', 'medium', 'high', 'xhigh', 'max'].includes(cfg.visionEffort)) problems.push(`OMNIQA_VISION_EFFORT  (must be low|medium|high|xhigh|max, got "${cfg.visionEffort}")`);
