@@ -88,10 +88,10 @@ export interface InteractionService {
 
 Every method goes through one private `act(name, target, fn)` that does, in order:
 
-1. **Session gate** — if keepalive flagged the session invalid, relogin *now* (between actions, never mid-action).
-2. **Interrupt sweep** — run the interrupt watchdog (§3.2).
+1. **Interrupt sweep** — run every registered interrupt whose match fires (§3.3). **[as built]** The session gate is one of these interrupts (match: keepalive flagged it, *or* the page is on the auth origin), so it is checked on every resolver tick, not only between actions — a run showed the app can bounce to the login page while we wait for a button. Time spent in handlers extends the action's deadline.
+2. *(merged into 1)*
 3. **Resolve** the target through the locator chain (§3.1).
-4. **Perform** with bounded retry on *transient* errors only (element detached, intercepted by overlay, not-yet-enabled). Max `OMNIQA_ACTION_RETRIES` (default 2), each preceded by another interrupt sweep.
+4. **Perform** with bounded retry on *transient* errors only (element detached, intercepted by overlay, not stable, re-render). **[as built]** A *disabled* control is deliberately **not** transient: it fails fast with "target is disabled", because retrying lets a late-enabling (or wrongly enabled) control pass silently — a missed bug costs more than a slow failure. Max `OMNIQA_ACTION_RETRIES` (default 2), each preceded by another interrupt sweep.
 5. **Log** `{call, target, ms, ok, strategy, error?}` to the progress file.
 
 Verbs never see Playwright locators. That is the whole point: when the locator strategy changes, no lane changes.
@@ -194,13 +194,13 @@ type AuthSpec = {
   start: string;                         // portal URL that triggers the bounce
   authOrigin: string;                    // to recognise "we are on the auth app"
   username: Target; password: Target; submit: Target;
-  captcha?: { image: Target; input: Target; error: Target; refresh?: Target };
+  captcha?: { image: Target; input: Target; wrong: RegExp; hint?: string; zoom?: number; normalize?: (s: string) => string };  // [as built]
   done: Target;                          // proves we're back in the portal, logged in
   invalidDialog?: Target;                // e.g. {role:'dialog', name:/session invalid/i}
 };
 ```
 
-Login: goto `start` → wait for `authOrigin` → fill creds → if captcha: `screenshot(image)` → `vision.readText(png)` → normalise (strip spaces, uppercase if spec says) → fill → submit → if `error` visible and attempts < `OMNIQA_CAPTCHA_RETRIES` (default 3): refresh captcha and retry; else refuse with "captcha unreadable after N attempts" + the last screenshot saved → wait for redirect back to portal (`?code=` handled by the app's own token exchange) → `expectVisible(done)`.
+Login: goto `start` → wait for `authOrigin` → fill creds → if captcha: `screenshot(image)` → `vision.readText(png)` → normalise (strip spaces, uppercase if spec says) → fill → submit → if `error` visible and attempts < `OMNIQA_CAPTCHA_RETRIES` (default 3): retry with the new captcha the page re-rendered; else refuse with "captcha unreadable after N attempts" + the last screenshot saved → wait for redirect back to portal (`?code=` handled by the app's own token exchange) → `expectVisible(done)`.
 
 PKCE itself is the *app's* job (portal generates verifier/challenge, auth app checks it). The SDK's job is to drive the bounce and recognise each leg — it never fabricates codes or calls `/token` directly, because that would test a fake path.
 
@@ -270,7 +270,7 @@ Numeric vars that don't parse are refused the same way (no silent `NaN`).
 
 **`apps/demo/portal`** (Flutter web, port 4100, built once with `flutter build web`): PKCE redirect to auth, token in localStorage, screens: Home, Orders (paginated table, 25 rows/page over ~120 rows, status filter **dropdown**), Order detail with **Cancel → confirm dialog**, and a global "Session Invalid" dialog shown when an API call gets 401.
 
-**Journeys (8, as built):** features/01…08 — numbered because reuse (02) must follow the logged-out login (01). Journey 7 (keepalive) was added; the demo server runs with `DEMO_CAPTCHA_REJECT_FIRST=1` so *every* login exercises the wrong-captcha retry.
+**Journeys (9, as built):** features/01…09 — numbered because reuse (02) must follow the logged-out login (01). Journey 7 (keepalive) was added; the demo server runs with `DEMO_CAPTCHA_REJECT_FIRST=1` so *every* login exercises the wrong-captcha retry.
 1. Login through the bounce with captcha (fresh bank) → lands on Home.
 2. Second scenario re-uses the banked session — asserts no auth-origin navigation happened (`bank.hit` event).
 3. Filter orders by status via the dropdown popup → every visible row matches.
@@ -278,6 +278,8 @@ Numeric vars that don't parse are refused the same way (no silent `NaN`).
 5. Cancel an order → confirm dialog → status updated; dismiss path also checked.
 6. Server invalidates token mid-journey → Session Invalid dialog → SDK relogs in → journey resumes and completes.
 7. Corrupted bank entry (lane step edits the file) → SDK discards it and logs in fresh.
+8. **[as built]** Keepalive flags a revoked session; the next action reloggs in transparently.
+9. **[as built]** Two personas side by side: viewer then admin, each sees its own name (shared storage would show the last login), different contexts.
 
 ---
 

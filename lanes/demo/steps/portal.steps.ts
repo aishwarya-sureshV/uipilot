@@ -22,9 +22,17 @@ Then('the corrupt bank entry was discarded because {string}', function (this: W,
   assert.ok(v(this).session.events('bank.discard').some((e) => String(e.reason).includes(why)), `no bank.discard mentioning "${why}"`);
 });
 
+When('I switch to persona {string}', async function (this: W, key: string) { await this.startSession(key); });
+Then('personas {string} and {string} use different browser contexts', async function (this: W, a: string, b: string) {
+  const [ha, hb] = [await this.sessions.acquire(a), await this.sessions.acquire(b)];
+  assert.notEqual(ha.contextId, hb.contextId);
+  assert.notEqual(ha.context, hb.context);
+});
+
 // ---- home
 When('I open the portal', async function (this: W) { await v(this).home.open(); });
 Then('I see the welcome message', async function (this: W) { await v(this).home.expectWelcome(); });
+Then('I see the welcome message for {string}', async function (this: W, user: string) { await v(this).home.expectWelcomeFor(user); });
 
 // ---- orders
 Given('the demo data is reset', async function (this: W) { await v(this).admin.reset(); });

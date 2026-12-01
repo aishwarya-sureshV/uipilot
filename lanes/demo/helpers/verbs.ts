@@ -12,6 +12,7 @@ export const verbs = (w: OmniWorld) => {
     home: {
       open: () => ui.open('/'),
       expectWelcome: () => ui.expectVisible({ text: /^Welcome, / }),
+      expectWelcomeFor: (user: string) => ui.expectVisible({ text: `Welcome, ${user}` }),
       goToOrders: () => ui.tap('Orders'),
     },
     orders: {

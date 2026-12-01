@@ -25,6 +25,9 @@ class TransientError extends Error {}
 export function isTransient(e: unknown): boolean {
   if (e instanceof TransientError) return true;
   const m = String((e as Error)?.message ?? e);
+  // Deliberately NOT transient: a disabled control. Retrying would let a button that enables late
+  // (or should never have been enabled) pass silently; a slow failure is cheaper than a missed bug.
+  // Waiting for something to become enabled is the verb's job: expectVisible/expectText first.
   return /not attached to the DOM|element was detached|intercepts pointer events|element is not stable|Execution context was destroyed/i.test(m);
 }
 
@@ -62,7 +65,7 @@ export class InteractionService {
     return this.act('tap', target, async () => {
       const r = await this.resolve(target);
       if (r.kind === 'point') return this.page.mouse.click(r.x, r.y);
-      await r.loc.click({ timeout: 3_000 });
+      await clickOrExplain(r.loc, target);
     });
   }
 
@@ -76,7 +79,7 @@ export class InteractionService {
       }
       // Flutter (and vision points): its <input> only exists once focused, so focus then type like a user.
       if (r.kind === 'point') await this.page.mouse.click(r.x, r.y);
-      else await r.loc.click({ timeout: 3_000 });
+      else await clickOrExplain(r.loc, target);
       await this.page.keyboard.press('ControlOrMeta+a');
       await this.page.keyboard.type(value);
       const got = await this.page.evaluate(() => (document.activeElement as HTMLInputElement | null)?.value);
@@ -96,7 +99,7 @@ export class InteractionService {
         return;
       }
       if (r.kind === 'point') await this.page.mouse.click(r.x, r.y);
-      else await r.loc.click({ timeout: 3_000 });
+      else await clickOrExplain(r.loc, target);
       const opt = await this.resolve(option, [
         { name: 'role:option', exact: true, locate: (p) => p.getByRole('option', { name: option, exact: true }) },
         { name: 'role:menuitem', exact: true, locate: (p) => p.getByRole('menuitem', { name: option, exact: true }) },
@@ -326,6 +329,17 @@ export class InteractionService {
     const dialog = await dialogs(this.page).first().innerText({ timeout: 300 }).catch(() => '');
     const tried = strats.map((s) => s.name).join(', ') || 'none';
     throw new Error(`target not found ${describe(target)}: DOM strategies [${tried}] for ${timeoutMs}ms${visionNote}${dialog ? ` — an unhandled dialog is open: "${norm(dialog)}"` : ''}`);
+  }
+}
+
+/** Click; if Playwright times out because the control is disabled, say exactly that (fails fast). */
+async function clickOrExplain(loc: Locator, target: Target) {
+  try {
+    await loc.click({ timeout: 3_000 });
+  } catch (e) {
+    const disabled = (await loc.getAttribute('aria-disabled').catch(() => null)) === 'true' || (await loc.isDisabled().catch(() => false));
+    if (disabled) throw new Error(`target is disabled: ${describe(target)} — not retried (a disabled control is a finding, not flakiness)`);
+    throw e;
   }
 }
 
