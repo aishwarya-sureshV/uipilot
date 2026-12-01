@@ -116,7 +116,7 @@ class OrdersPage extends StatefulWidget {
 }
 
 class _OrdersPageState extends State<OrdersPage> {
-  String status = 'All';
+  String status = 'All', q = '';
   int page = 1, pages = 1;
   List<dynamic>? rows;
 
@@ -128,7 +128,7 @@ class _OrdersPageState extends State<OrdersPage> {
 
   Future<void> load() async {
     setState(() => rows = null);
-    final r = await api('/api/orders?status=$status&page=$page');
+    final r = await api('/api/orders?status=$status&page=$page&q=${Uri.encodeQueryComponent(q)}');
     if (!mounted) return;
     setState(() {
       rows = r['rows'];
@@ -142,7 +142,7 @@ class _OrdersPageState extends State<OrdersPage> {
         body: Column(children: [
           Padding(
             padding: const EdgeInsets.all(12),
-            child: SizedBox(
+            child: Row(children: [SizedBox(
               width: 240,
               child: DropdownButtonFormField<String>(
                 initialValue: status,
@@ -155,6 +155,19 @@ class _OrdersPageState extends State<OrdersPage> {
                 },
               ),
             ),
+            const SizedBox(width: 16),
+            SizedBox(
+              width: 240,
+              child: TextField(
+                decoration: const InputDecoration(labelText: 'Search orders'),
+                onSubmitted: (v) {
+                  q = v;
+                  page = 1;
+                  load();
+                },
+              ),
+            ),
+            ]),
           ),
           Expanded(
             child: rows == null

@@ -139,7 +139,8 @@ createServer(async (req, res) => {
       const status = url.searchParams.get('status') || 'All';
       const page = Math.max(1, Number(url.searchParams.get('page') ?? 1));
       const size = 25;
-      const rows = orders.filter((o) => status === 'All' || o.status === status);
+      const q = (url.searchParams.get('q') ?? '').toUpperCase();
+      const rows = orders.filter((o) => (status === 'All' || o.status === status) && (!q || o.id.includes(q)));
       return json(res, 200, { rows: rows.slice((page - 1) * size, page * size), page, pages: Math.max(1, Math.ceil(rows.length / size)), total: rows.length });
     }
     const m = p.match(/^\/api\/orders\/(ORD-\d{4})(\/cancel)?$/);
