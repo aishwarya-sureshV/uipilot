@@ -6,4 +6,5 @@ export { Vision } from './ui/vision.ts';
 export { MultiSessionManager, type SessionHandle, type SessionEvent } from './session/manager.ts';
 export { login, LoginError, type AuthSpec } from './session/auth.ts';
 export { registerHooks, profile, OmniWorld, type ScenarioContext } from './cucumber.ts';
+export { startRun, waitForVerdict, readRun, type RunInfo, type Verdict } from './runner.ts';
 export { summarize, writeReport, type Summary, type Journey } from './report.ts';
