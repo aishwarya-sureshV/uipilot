@@ -73,7 +73,6 @@ export class Bank {
   /** Returns why an entry can't be trusted, or undefined if it can. */
   private verify(e: Entry, want: { baseUrl: string; maxAgeMs: number }): string | undefined {
     if (typeof e.storageStatePath !== 'string' || typeof e.sha256 !== 'string' || typeof e.loggedInAt !== 'string') return 'entry schema invalid';
-    if (e.health === 'invalid') return 'entry marked invalid';
     if (e.baseUrl !== want.baseUrl) return `banked for ${e.baseUrl}, now targeting ${want.baseUrl}`;
     const age = Date.now() - Date.parse(e.loggedInAt);
     if (!Number.isFinite(age) || age > want.maxAgeMs) return `older than OMNIQA_SESSION_MAX_AGE_MS (${Math.round(age / 60000)} min)`;
@@ -86,6 +85,8 @@ export class Bank {
     } catch {
       return 'storage state is not valid JSON';
     }
+    // Integrity first, health last: report the most fundamental reason an entry can't be trusted.
+    if (e.health === 'invalid') return 'entry marked invalid';
     return undefined;
   }
 

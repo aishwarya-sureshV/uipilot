@@ -8,6 +8,14 @@ import type { Vision } from '../ui/vision.ts';
 import { login, type AuthSpec } from './auth.ts';
 import { Bank } from './bank.ts';
 
+const originOf = (url: string) => {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return '';
+  }
+};
+
 export type SessionEvent = 'login' | 'relogin' | 'expired' | 'bank.hit' | 'bank.discard' | 'reuse';
 
 export type SessionHandle = {
@@ -60,7 +68,7 @@ export class MultiSessionManager extends EventEmitter {
   async acquire(personaKey = this.cfg.persona.key): Promise<SessionHandle> {
     return this.log.timed('session.acquire', personaKey, async () => {
       const live = this.live.get(personaKey);
-      if (live && !live.invalid) {
+      if (live) { // even if flagged invalid: the per-action gate reloggs it in place
         this.event('reuse', personaKey, { contextId: live.contextId });
         return live;
       }
@@ -140,12 +148,13 @@ export class MultiSessionManager extends EventEmitter {
     });
   }
 
-  /** Per-scenario wiring: relogin-at-a-safe-point gate + the "Session Invalid" interrupt. */
+  /**
+   * Per-scenario wiring. Both are interrupts, so they are checked on EVERY resolver tick, not just
+   * between actions: the app can bounce us to the login page while we're waiting for a button.
+   *  - "Session Invalid" dialog → dismiss → full bounce.
+   *  - session flagged by keepalive, or the page landed on the auth origin → full bounce.
+   */
   wire(h: SessionHandle, ui: InteractionService) {
-    ui.beforeAction = async () => {
-      if (!h.invalid) return;
-      await this.relogin(h, ui);
-    };
     const inv = this.auth.invalidDialog;
     if (inv) {
       ui.onInterrupt('session-invalid', inv.text, async (u) => {
@@ -154,43 +163,45 @@ export class MultiSessionManager extends EventEmitter {
         await this.relogin(h, u);
       });
     }
+    ui.onInterrupt('session-expired', (page) => h.invalid || originOf(page.url()) === this.auth.authOrigin, async (u) => {
+      if (!h.invalid) this.event('expired', h.persona.key, { via: 'bounced-to-auth' });
+      await this.relogin(h, u);
+    });
   }
 
   /** Full bounce in the scenario's own page, then back to where the journey was. */
   async relogin(h: SessionHandle, ui: InteractionService) {
     const page = ui.page;
-    const back = (() => {
-      try {
-        return new URL(page.url()).origin === new URL(this.cfg.baseUrl).origin ? page.url() : undefined;
-      } catch {
-        return undefined;
-      }
-    })();
+    const back = originOf(page.url()) === originOf(this.cfg.baseUrl) ? page.url() : undefined;
     await this.loginOn(h, ui, 'relogin');
     if (back && page.url() !== back) await page.goto(back);
   }
 
+  private checking = false;
+
+  /** One keepalive pass. Only FLAGS dead sessions: relogin happens at the next action, never under a running step. */
+  async checkNow() {
+    if (this.checking) return;
+    this.checking = true;
+    try {
+      for (const h of this.live.values()) {
+        if (h.invalid) continue;
+        const ok = await this.probe(h.context).catch(() => true); // a probe crash is not proof of expiry
+        if (!ok) {
+          h.invalid = true;
+          this.bank.mark(h.persona.key, 'invalid');
+          this.event('expired', h.persona.key, { via: 'keepalive' });
+        }
+      }
+    } finally {
+      this.checking = false;
+    }
+  }
+
   startKeepalive() {
     if (!this.cfg.keepaliveMs || this.timer) return;
-    let busy = false;
-    this.timer = setInterval(async () => {
-      if (busy) return;
-      busy = true;
-      try {
-        for (const h of this.live.values()) {
-          if (h.invalid) continue;
-          const ok = await this.probe(h.context).catch(() => true); // a probe crash is not proof of expiry
-          if (!ok) {
-            h.invalid = true; // only FLAG: relogin happens at the next action, never under a running step
-            this.bank.mark(h.persona.key, 'invalid');
-            this.event('expired', h.persona.key, { via: 'keepalive' });
-          }
-        }
-      } finally {
-        busy = false;
-      }
-    }, this.cfg.keepaliveMs);
-    this.timer.unref();
+    this.timer = setInterval(() => void this.checkNow(), this.cfg.keepaliveMs);
+    this.timer.unref(); // never the reason the process stays alive
   }
 
   /** Forget the live context (tests of the bank path use this). */
@@ -198,6 +209,16 @@ export class MultiSessionManager extends EventEmitter {
     const h = this.live.get(personaKey);
     this.live.delete(personaKey);
     await h?.context.close();
+  }
+
+  /** Drop the live context AND the banked entry: next acquire is a full login. */
+  async forget(personaKey: string, reason = 'forgotten on request') {
+    await this.drop(personaKey);
+    this.bank.discard(personaKey, reason);
+  }
+
+  bankPath(personaKey: string) {
+    return this.bank.pathFor(personaKey);
   }
 
   async close() {

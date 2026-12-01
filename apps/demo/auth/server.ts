@@ -122,7 +122,7 @@ createServer(async (req, res) => {
   const url = new URL(req.url!, PORTAL_ORIGIN);
   const p = url.pathname;
   if (p.startsWith('/admin/')) {
-    if (p === '/admin/reset') { reset(); tokens.clear(); return json(res, 200, { ok: true }); }
+    if (p === '/admin/reset') { reset(); return json(res, 200, { ok: true }); } // data only: sessions survive
     if (p === '/admin/invalidate') {
       const user = url.searchParams.get('user');
       let n = 0;

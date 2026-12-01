@@ -4,7 +4,7 @@ import type { Page } from 'playwright';
 const DEFAULTS: Record<string, string> = {
   MIDSCENE_MODEL_BASE_URL: 'http://localhost:11434/v1',
   MIDSCENE_MODEL_API_KEY: 'ollama',
-  MIDSCENE_MODEL_NAME: 'qwen2.5vl:7b',
+  MIDSCENE_MODEL_NAME: 'omniqa-vl', // qwen2.5vl:7b with num_ctx 4096 — see apps/demo/vision/Modelfile,
   MIDSCENE_MODEL_FAMILY: 'qwen2.5-vl',
 };
 for (const [k, v] of Object.entries(DEFAULTS)) process.env[k] ??= v;
@@ -19,7 +19,7 @@ export class Vision {
     let a = this.agents.get(page);
     if (!a) {
       // Imported lazily so OMNIQA_VISION=off never loads Midscene at all.
-      const { PlaywrightAgent } = await import('@midscene/web/playwright');
+      const { PlaywrightAgent } = await import('@midscene/web/playwright/agent') /* not '/playwright': that pulls in @playwright/test */;
       a = new PlaywrightAgent(page, { generateReport: false }) as unknown as Agent;
       this.agents.set(page, a);
     }

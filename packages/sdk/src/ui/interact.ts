@@ -7,8 +7,11 @@ import type { Vision } from './vision.ts';
 
 export type Direction = 'up' | 'down' | 'left' | 'right';
 
-/** A dialog the UI may throw at any moment, matched by the text it contains (Flutter dialogs have no name). */
-export type Interrupt = { name: string; text: RegExp; handle: (ui: InteractionService) => Promise<void> };
+/**
+ * Something that can hijack the UI at any moment. Matched either by a dialog's text (Flutter dialogs
+ * have no name) or by an arbitrary page-state check (e.g. "we got bounced to the login page").
+ */
+export type Interrupt = { name: string; match: RegExp | ((page: Page) => boolean | Promise<boolean>); handle: (ui: InteractionService) => Promise<void> };
 
 type Resolved = { kind: 'dom'; loc: Locator; strategy: string; flutter: boolean } | { kind: 'point'; x: number; y: number; strategy: 'vision' };
 
@@ -37,8 +40,6 @@ export class InteractionService {
   private interrupts: Interrupt[] = [];
   private handling = false;
   private lastStrategy = '';
-  /** Called before every action — the session layer hooks relogin-at-a-safe-point in here. */
-  beforeAction?: () => Promise<void>;
 
   constructor(page: Page, cfg: Config, log: Logger, vision?: Vision) {
     this.page = page;
@@ -47,8 +48,8 @@ export class InteractionService {
     this.vision = cfg.vision ? vision : undefined;
   }
 
-  onInterrupt(name: string, text: RegExp, handle: Interrupt['handle']) {
-    this.interrupts.push({ name, text, handle });
+  onInterrupt(name: string, match: Interrupt['match'], handle: Interrupt['handle']) {
+    this.interrupts.push({ name, match, handle });
   }
 
   // ---------------------------------------------------------------- public verbs' building blocks
@@ -123,9 +124,10 @@ export class InteractionService {
   /** All visible matches (rows, list items). Waits for at least one; returns [] if none appear. */
   queryAll(target: Target): Promise<string[]> {
     return this.act('queryAll', target, async () => {
-      const deadline = Date.now() + this.cfg.actionTimeoutMs;
+      let deadline = Date.now() + this.cfg.actionTimeoutMs;
       while (Date.now() < deadline) {
         await ensureSemantics(this.page);
+        deadline += await this.sweep();
         for (const s of strategies(target)) {
           const loc = s.locate(this.page).filter({ visible: true });
           const n = await loc.count().catch(() => 0);
@@ -140,12 +142,26 @@ export class InteractionService {
     });
   }
 
-  /** PNG of one element (e.g. a captcha) — what the vision layer reads. */
-  capture(target: Target): Promise<Buffer> {
+  /**
+   * PNG of one element (e.g. a captcha) — what the vision layer reads. `zoom` temporarily enlarges
+   * the element with CSS so small images get enough pixels: VL models tile images into ~28px
+   * patches, and a 200×60 captcha is only ~7×2 of them (measured: 7/8 correct at 1×, 8/8 at 3×).
+   */
+  capture(target: Target, opts: { zoom?: number } = {}): Promise<Buffer> {
     return this.act('capture', target, async () => {
       const r = await this.resolve(target);
       if (r.kind === 'point') throw new Error(`capture ${describe(target)}: needs a DOM target`);
-      return r.loc.screenshot();
+      if (!opts.zoom || opts.zoom === 1) return r.loc.screenshot();
+      const prev = await r.loc.evaluate((e, z) => {
+        const old = (e as HTMLElement).style.zoom;
+        (e as HTMLElement).style.zoom = String(z);
+        return old;
+      }, opts.zoom);
+      try {
+        return await r.loc.screenshot();
+      } finally {
+        await r.loc.evaluate((e, old) => ((e as HTMLElement).style.zoom = old), prev).catch(() => {});
+      }
     });
   }
 
@@ -172,6 +188,22 @@ export class InteractionService {
 
   expectVisible(target: Target, timeoutMs = this.cfg.actionTimeoutMs) {
     return this.act('expectVisible', target, async () => void (await this.resolve(target, strategies(target), timeoutMs)));
+  }
+
+  /** Poll until the target's text matches — for values that change after an async action lands. */
+  expectText(target: Target, expected: string | RegExp, timeoutMs = this.cfg.actionTimeoutMs) {
+    return this.act('expectText', { target, expected }, async () => {
+      const deadline = Date.now() + timeoutMs;
+      let last = '';
+      for (;;) {
+        const r = await this.resolve(target, strategies(target), Math.max(1, deadline - Date.now()));
+        if (r.kind === 'point') throw new Error(`expectText ${describe(target)}: needs a DOM target`);
+        last = await readText(r.loc).catch(() => last);
+        if (typeof expected === 'string' ? last === expected : expected.test(last)) return last;
+        if (Date.now() >= deadline) throw new Error(`expectText ${describe(target)}: wanted ${expected}, last saw "${last}"`);
+        await this.page.waitForTimeout(150);
+      }
+    });
   }
 
   /**
@@ -213,7 +245,6 @@ export class InteractionService {
       logTarget(target as Target),
       async () => {
         for (let attempt = 0; ; attempt++) {
-          if (this.beforeAction && !this.handling) await this.beforeAction();
           await this.sweep();
           try {
             const out = await fn();
@@ -229,18 +260,26 @@ export class InteractionService {
     );
   }
 
-  /** Run the handler of any registered interrupt whose dialog is on screen. Not re-entrant. */
-  async sweep() {
-    if (this.handling) return;
+  /**
+   * Run the handler of any registered interrupt that matches. Not re-entrant.
+   * Returns ms spent in handlers, so callers can exclude it from their own deadlines.
+   */
+  async sweep(): Promise<number> {
+    if (this.handling) return 0;
+    const t0 = Date.now();
+    let spent = 0;
     for (const i of this.interrupts) {
-      if (!(await dialogs(this.page).filter({ hasText: i.text }).count().catch(() => 0))) continue;
+      const hit = i.match instanceof RegExp ? (await dialogs(this.page).filter({ hasText: i.match }).count().catch(() => 0)) > 0 : await i.match(this.page);
+      if (!hit) continue;
       this.handling = true;
       try {
         await this.log.timed('interrupt', i.name, () => i.handle(this));
       } finally {
         this.handling = false;
+        spent = Date.now() - t0;
       }
     }
+    return spent;
   }
 
   /**
@@ -251,11 +290,11 @@ export class InteractionService {
    */
   private async resolve(target: Target, strats: Strategy[] = strategies(target), timeoutMs = this.cfg.actionTimeoutMs): Promise<Resolved> {
     const nth = nthOf(target);
-    const t0 = Date.now();
+    let t0 = Date.now();
     let ambiguous: { strategy: string; n: number } | undefined;
     while (strats.length && Date.now() - t0 < timeoutMs) {
       const mode = await ensureSemantics(this.page);
-      await this.sweep();
+      t0 += await this.sweep(); // a 40s relogin inside an interrupt is not the target's fault
       ambiguous = undefined;
       for (const s of strats) {
         if (!s.exact && Date.now() - t0 < this.cfg.probeMs) continue;
@@ -274,13 +313,19 @@ export class InteractionService {
       await this.page.waitForTimeout(100); // polling interval, not a sync sleep
     }
     if (ambiguous) throw new Error(`ambiguous target ${describe(target)}: ${ambiguous.n} visible matches via ${ambiguous.strategy}; add nth or a narrower name`);
+    let visionNote = '';
     if (this.vision) {
-      const pt = await this.vision.locate(this.page, visionPrompt(target));
-      this.lastStrategy = 'vision';
-      return { kind: 'point', ...pt, strategy: 'vision' };
+      try {
+        const pt = await this.vision.locate(this.page, visionPrompt(target));
+        this.lastStrategy = 'vision';
+        return { kind: 'point', ...pt, strategy: 'vision' };
+      } catch (e) {
+        visionNote = `; vision fallback also failed: ${norm(String((e as Error).message)).slice(0, 200)}`;
+      }
     }
     const dialog = await dialogs(this.page).first().innerText({ timeout: 300 }).catch(() => '');
-    throw new Error(`target not found ${describe(target)} after ${timeoutMs}ms${dialog ? ` — an unhandled dialog is open: "${norm(dialog)}"` : ''}`);
+    const tried = strats.map((s) => s.name).join(', ') || 'none';
+    throw new Error(`target not found ${describe(target)}: DOM strategies [${tried}] for ${timeoutMs}ms${visionNote}${dialog ? ` — an unhandled dialog is open: "${norm(dialog)}"` : ''}`);
   }
 }
 

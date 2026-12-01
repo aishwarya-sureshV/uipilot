@@ -1,0 +1,7 @@
+{
+  "name": "@omniqa/lane-demo",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "cucumber-js" },
+  "dependencies": { "@omniqa/sdk": "*", "@cucumber/cucumber": "^13.3.0" }
+}

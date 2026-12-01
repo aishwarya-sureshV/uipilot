@@ -21,6 +21,8 @@ export type AuthSpec = {
     /** Text shown after a wrong captcha. */
     wrong: RegExp;
     hint?: string;
+    /** CSS zoom applied while capturing; default 3 (small images read badly). */
+    zoom?: number;
     normalize?: (read: string) => string;
   };
   /** Text shown for bad credentials: fail fast instead of waiting out the nav timeout. */
@@ -61,9 +63,9 @@ export async function login(ui: InteractionService, spec: AuthSpec, persona: Per
     let png: Buffer | undefined;
     if (spec.captcha) {
       if (!vision) throw new LoginError('login needs a captcha read but OMNIQA_VISION is off');
-      png = await ui.capture(spec.captcha.image);
-      const read = await log.timed('vision.readText', 'captcha', () => vision.readText(png!, spec.captcha!.hint));
-      const text = (spec.captcha.normalize ?? ((s: string) => s.replace(/[^A-Za-z0-9]/g, '').toUpperCase()))(read);
+      png = await ui.capture(spec.captcha.image, { zoom: spec.captcha.zoom ?? 3 });
+      const norm = spec.captcha.normalize ?? ((s: string) => s.replace(/[^A-Za-z0-9]/g, '').toUpperCase());
+      const text = norm(await log.timed('vision.readText', 'captcha', () => vision.readText(png!, spec.captcha!.hint)));
       log.info(`captcha attempt ${attempt}/${attempts}: read "${text}"`);
       await ui.fill(spec.captcha.input, text);
     }

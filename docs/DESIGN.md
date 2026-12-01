@@ -1,6 +1,6 @@
 # OmniQA — Design (v0, for approval)
 
-Status: **draft, awaiting approval**. Nothing below is implemented yet.
+Status: **approved 2026-12-01, implemented.** Where the build proved the draft wrong, the text below is updated and the change is marked **[as built]**.
 
 Toolchain found on this machine: Node 26.8, npm 11, git, Flutter (`/opt/homebrew/bin/flutter`), Ollama. No tesseract.
 
@@ -30,18 +30,15 @@ omniqa/
 │     ├─ log.ts                   human log + progress.ndjson; `timed()` wrapper
 │     ├─ session/
 │     │  ├─ manager.ts            MultiSessionManager: browser, persona→context, keepalive
-│     │  ├─ persona.ts            OMNIQA_PERSONA + OMNIQA_USER_<KEY>_* resolution
 │     │  ├─ bank.ts               JSON registry + storageState files, checksum, discard
 │     │  └─ auth.ts               login bounce, captcha retry, invalid-session recovery
 │     ├─ ui/
 │     │  ├─ target.ts             Target type + resolution chain (semantics → text → vision)
 │     │  ├─ flutter.ts            semantics-tree enablement + Flutter quirks
-│     │  ├─ interact.ts           InteractionService (tap/fill/select/query/press/scroll)
-│     │  ├─ interrupts.ts         dialog/overlay watchdog with registered handlers
+│     │  ├─ interact.ts           InteractionService + interrupt sweep + paginate
 │     │  └─ vision.ts             Midscene wrapper: locate, readText(png)
-│     ├─ cucumber/
-│     │  ├─ world.ts              OmniWorld (session, ui, ctx)
-│     │  └─ hooks.ts              registerHooks(): BeforeAll/Before/After/AfterAll
+│     ├─ cucumber.ts            OmniWorld + registerHooks() + profile()  [as built: one file —
+│     │                         the World needs the runtime the hooks own]
 │     ├─ runner.ts                startRun() detached + waitForVerdict()
 │     ├─ report.ts                summary.json/md from cucumber messages
 │     └─ bin/omniqa.ts            CLI: `omniqa run|wait|report`
@@ -115,13 +112,14 @@ For a `Target`, try strategies in order; first one that yields **exactly one vis
 | 4 | Test id | `getByTestId` | Only when the app provides them. |
 | 5 | **Vision** | Midscene `aiLocate` → bbox centre → `mouse.click` | Last resort, logged as `strategy:"vision"` so overuse is visible in the progress file. Disabled by `OMNIQA_VISION=off`. |
 
-Each strategy gets a *short* probe (`OMNIQA_PROBE_MS`, default 1500 ms); the *final* strategy to try before vision gets the full `OMNIQA_ACTION_TIMEOUT_MS` (default 10 s) so slow screens still resolve without paying 5× timeouts on every miss. The winning strategy per (url-path, target) is memoised for the run, so repeated taps skip straight to what worked.
+**[as built]** All DOM strategies are polled *together* in one loop (100 ms ticks, up to `OMNIQA_ACTION_TIMEOUT_MS`), in priority order each tick. Exact strategies may win immediately; fuzzy (substring) strategies only after `OMNIQA_PROBE_MS`, so a loose match can't win while the real target is still rendering. The same tick also enables Flutter semantics and sweeps interrupts — one loop handles latency, popups and Flutter boot. The draft's "short probe per strategy" charged a slow screen N probes and is gone; memoising winners was dropped as unnecessary once polling is parallel.
 
 ### 3.2 Flutter specifics (`flutter.ts`)
 
 - **Semantics enablement.** Flutter web builds the a11y tree lazily. On every navigation that lands on a Flutter app (`flt-glass-pane` or `flutter-view` present), click the hidden `flt-semantics-placeholder` ("Enable accessibility") via `dispatchEvent('click')`, then wait for the first `flt-semantics` node. Idempotent.
-- **Tapping.** Flutter listens to pointer events on the glass pane, not DOM clicks on semantics nodes. So taps resolve the semantics node's bounding box and issue `page.mouse.click(x,y)` at its centre — this works for both Flutter and plain DOM, so it's the single code path.
-- **Filling.** Tap the field, then `keyboard.type` (Flutter's hidden `<input>` only exists after focus). Verify via `query` afterwards; one retry if the value didn't stick.
+- **Tapping. [as built]** Probing Flutter 3.50 showed `locator.click()` on a semantics node *does* fire the Flutter tap, so we keep Playwright's actionability checks (stable, not covered) instead of raw mouse clicks. Mouse clicks are used only for vision-located points.
+- **Filling.** Focus the field, select-all, `keyboard.type`, then read back `document.activeElement.value`; a mismatch is a transient error (retried). Plain DOM inputs use `locator.fill` + `inputValue` check.
+- **Semantics facts learned by probing [as built]:** labels are node *text*, not `aria-label` (role+name still works via computed name); `AlertDialog` is `role=alertdialog` with **no name** → interrupts match by contained text; `ListView` only emits semantics for on-screen rows → pagination scrolls within a page first; text fields are real `<input aria-label>` nodes.
 - **Frame settle.** After each action, wait for two `requestAnimationFrame` ticks + semantics tree mutation quiet for 100 ms. Cheaper and more correct than `networkidle` for a canvas app.
 
 ### 3.3 Quirks
@@ -131,7 +129,7 @@ Each strategy gets a *short* probe (`OMNIQA_PROBE_MS`, default 1500 ms); the *fi
 | **Overlay popups** (dropdowns/menus render in a top-level overlay, not under the field) | `select(target, option)` = tap target → wait for a `listbox`/`menu` role **anywhere on page** → resolve option by role `option`/`menuitem` + name → tap → assert target's `query()` now contains the option. Scrolls the popup if the option is off-screen. |
 | **Dialogs** | Interrupt watchdog: a list of `{match: Target, handle: (ui) => Promise}` registered by SDK (Session-Invalid → relogin) and by the lane (e.g. "What's new" → close). Swept before each action and after a transient failure. Unmatched dialog that blocks the target ⇒ fail with the dialog's text in the error. |
 | **Paginated tables** | `ui.paginate(rowTarget, nextTarget, predicate, maxPages=20)`: scan rows, check predicate, tap Next until found or Next disabled/absent. Returns the row text. A verb, not magic in `query`. |
-| **Latency** | Playwright auto-wait + per-action timeout knob. No sleeps anywhere in the SDK — a grep check in CI enforces it. |
+| **Latency** | The polling resolver + per-action timeout knob. No fixed sleeps used for synchronisation; the only waits are polling intervals inside bounded loops. (The demo API adds 150–700 ms random latency to keep this honest.) |
 | **Races** (stale node after re-render, click lands mid-animation) | Re-resolve the locator on every retry (never hold element handles), frame-settle after each action, transient-error retry bounded. |
 
 ---
@@ -212,6 +210,8 @@ Mid-journey "Session Invalid": registered as an SDK interrupt handler → dismis
 
 ## 6. Hooks, world, runner, reporting
 
+Persona resolution lives in `config.ts` (`loadConfig` for the active one, `resolvePersona(key)` for others) **[as built]**.
+
 **World** — `OmniWorld { session: SessionHandle; ui: InteractionService; ctx: { scenario, runId, artifactsDir } }`.
 
 **Hooks** (`registerHooks(opts)` called from the lane):
@@ -270,7 +270,7 @@ Numeric vars that don't parse are refused the same way (no silent `NaN`).
 
 **`apps/demo/portal`** (Flutter web, port 4100, built once with `flutter build web`): PKCE redirect to auth, token in localStorage, screens: Home, Orders (paginated table, 25 rows/page over ~120 rows, status filter **dropdown**), Order detail with **Cancel → confirm dialog**, and a global "Session Invalid" dialog shown when an API call gets 401.
 
-**Journeys (7):**
+**Journeys (8, as built):** features/01…08 — numbered because reuse (02) must follow the logged-out login (01). Journey 7 (keepalive) was added; the demo server runs with `DEMO_CAPTCHA_REJECT_FIRST=1` so *every* login exercises the wrong-captcha retry.
 1. Login through the bounce with captcha (fresh bank) → lands on Home.
 2. Second scenario re-uses the banked session — asserts no auth-origin navigation happened (`bank.hit` event).
 3. Filter orders by status via the dropdown popup → every visible row matches.

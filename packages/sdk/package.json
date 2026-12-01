@@ -12,8 +12,13 @@
     "test": "node --test test/"
   },
   "dependencies": {
-    "@cucumber/cucumber": "^13.3.0",
     "@midscene/web": "^1.18.3",
     "playwright": "^1.65.1"
+  },
+  "peerDependencies": {
+    "@cucumber/cucumber": "^13.3.0"
+  },
+  "devDependencies": {
+    "@cucumber/cucumber": "^13.3.0"
   }
 }
