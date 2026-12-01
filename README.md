@@ -4,7 +4,7 @@ UI-automation SDK (`@omniqa/sdk`: cucumber-js + Playwright + TypeScript) plus a 
 
 ```bash
 npm install && npx playwright install chromium
-ollama pull qwen2.5vl:7b && ollama create omniqa-vl -f apps/demo/vision/Modelfile   # 4k ctx: 13GB/223s → 6.9GB/10s per read
+claude auth login                               # vision = `claude -p` (Haiku 5.5, medium effort); captchas are sent to Anthropic
 (cd apps/demo/portal && flutter build web --no-web-resources-cdn)
 DEMO_CAPTCHA_REJECT_FIRST=1 npm run demo:apps   # auth :4200, portal :4100
 cp lanes/demo/.env.example lanes/demo/.env

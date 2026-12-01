@@ -1,0 +1,3 @@
+[2026-12-01T13:41:14.961+05:30] model, omniqa-vl, mode, qwen2.5-vl, streaming, false, prompt-tokens, 1736, completion-tokens, 39, total-tokens, 1775, cached-input, 2, cost-ms, 18333, requestId, , slot, default, configured-temperature, 
+[2026-12-01T13:45:04.866+05:30] model, omniqa-vl, mode, qwen2.5-vl, streaming, false, prompt-tokens, 1736, completion-tokens, 39, total-tokens, 1775, cached-input, 1735, cost-ms, 4771, requestId, , slot, default, configured-temperature, 
+[2026-12-01T13:57:15.782+05:30] model, omniqa-vl, mode, qwen2.5-vl, streaming, false, prompt-tokens, 1741, completion-tokens, 49, total-tokens, 1790, cached-input, 1726, cost-ms, 5951, requestId, , slot, default, configured-temperature, 

@@ -72,7 +72,7 @@ export function registerHooks(opts: { auth: (cfg: Config) => AuthSpec; root?: st
     await preflight();
     const log = new Logger(runId, runDir);
     log.info(`run ${runId} persona=${cfg.persona.key} base=${cfg.baseUrl} headless=${cfg.headless} vision=${cfg.vision}`);
-    const vision = cfg.vision ? new Vision() : undefined;
+    const vision = cfg.vision ? new Vision({ cli: cfg.visionCli, model: cfg.visionModel, effort: cfg.visionEffort, timeoutMs: cfg.visionTimeoutMs }) : undefined;
     const sessions = new MultiSessionManager(cfg, log, opts.auth(cfg), vision);
     rt = { cfg, log, vision, sessions, setup: opts.setup ?? (() => {}) };
     await sessions.acquire();

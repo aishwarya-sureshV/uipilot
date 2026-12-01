@@ -20,6 +20,10 @@ export type Config = {
   stateDir: string;
   keepBrowserOnFail: boolean;
   vision: boolean;
+  visionCli: string;
+  visionModel: string;
+  visionEffort: string;
+  visionTimeoutMs: number;
 };
 
 export class ConfigError extends Error {}
@@ -86,7 +90,12 @@ export function loadConfig(root = process.cwd(), env: NodeJS.ProcessEnv = proces
     stateDir: resolve(root, env.OMNIQA_STATE_DIR || '.omniqa'),
     keepBrowserOnFail: bool('OMNIQA_KEEP_BROWSER_ON_FAIL', false),
     vision: bool('OMNIQA_VISION', true),
+    visionCli: env.OMNIQA_VISION_CLI || 'claude',
+    visionModel: env.OMNIQA_VISION_MODEL || 'claude-haiku-5-5',
+    visionEffort: env.OMNIQA_VISION_EFFORT || 'medium',
+    visionTimeoutMs: num('OMNIQA_VISION_TIMEOUT_MS', 60_000),
   };
+  if (!['low', 'medium', 'high', 'xhigh', 'max'].includes(cfg.visionEffort)) problems.push(`OMNIQA_VISION_EFFORT  (must be low|medium|high|xhigh|max, got "${cfg.visionEffort}")`);
   if (cfg.keepBrowserOnFail) cfg.headless = false; // keeping a headless browser open is useless
 
   if (problems.length) {

@@ -1,0 +1,27 @@
+[2026-12-01T13:40:56.618+05:30] adapter chat completion params: {"config":{"temperature":0,"vl_high_resolution_images":true}}
+[2026-12-01T13:40:56.621+05:30] sending request to omniqa-vl
+[2026-12-01T13:41:14.955+05:30] response reasoning content: 
+[2026-12-01T13:41:14.959+05:30] response content: ```json
+{
+  "bbox_2d": [619, 409, 660, 423],
+  "error": ""
+}
+```
+[2026-12-01T13:45:00.082+05:30] adapter chat completion params: {"config":{"temperature":0,"vl_high_resolution_images":true}}
+[2026-12-01T13:45:00.087+05:30] sending request to omniqa-vl
+[2026-12-01T13:45:04.859+05:30] response reasoning content: 
+[2026-12-01T13:45:04.864+05:30] response content: ```json
+{
+  "bbox_2d": [619, 409, 660, 423],
+  "error": ""
+}
+```
+[2026-12-01T13:57:09.819+05:30] adapter chat completion params: {"config":{"temperature":0,"vl_high_resolution_images":true}}
+[2026-12-01T13:57:09.821+05:30] sending request to omniqa-vl
+[2026-12-01T13:57:15.775+05:30] response reasoning content: 
+[2026-12-01T13:57:15.780+05:30] response content: ```json
+{
+  "bbox_2d": [],
+  "error": "I can see \"Welcome, admin\" and \"Orders\" but \"Order ORD-9999\" is not found. Use English."
+}
+```

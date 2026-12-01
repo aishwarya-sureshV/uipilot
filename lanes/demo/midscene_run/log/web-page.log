@@ -1,0 +1,23 @@
+[2026-12-01T13:40:54.853+05:30] evaluate function begin
+[2026-12-01T13:40:54.857+05:30] Midscene - Added base-select appearance style for select elements because of forceChromeSelectRendering is enabled
+[2026-12-01T13:40:54.859+05:30] evaluate function end
+[2026-12-01T13:40:54.860+05:30] screenshotBase64 begin
+[2026-12-01T13:40:54.894+05:30] screenshotBase64 end, cost: 33ms
+[2026-12-01T13:41:14.971+05:30] evaluate function begin
+[2026-12-01T13:41:14.994+05:30] evaluate function end
+[2026-12-01T13:41:14.994+05:30] screenshotBase64 begin
+[2026-12-01T13:41:15.047+05:30] screenshotBase64 end, cost: 53ms
+[2026-12-01T13:44:59.766+05:30] evaluate function begin
+[2026-12-01T13:44:59.769+05:30] Midscene - Added base-select appearance style for select elements because of forceChromeSelectRendering is enabled
+[2026-12-01T13:44:59.769+05:30] evaluate function end
+[2026-12-01T13:44:59.769+05:30] screenshotBase64 begin
+[2026-12-01T13:44:59.807+05:30] screenshotBase64 end, cost: 38ms
+[2026-12-01T13:45:04.876+05:30] evaluate function begin
+[2026-12-01T13:45:04.888+05:30] evaluate function end
+[2026-12-01T13:45:04.888+05:30] screenshotBase64 begin
+[2026-12-01T13:45:04.940+05:30] screenshotBase64 end, cost: 52ms
+[2026-12-01T13:57:09.473+05:30] evaluate function begin
+[2026-12-01T13:57:09.476+05:30] Midscene - Added base-select appearance style for select elements because of forceChromeSelectRendering is enabled
+[2026-12-01T13:57:09.476+05:30] evaluate function end
+[2026-12-01T13:57:09.476+05:30] screenshotBase64 begin
+[2026-12-01T13:57:09.502+05:30] screenshotBase64 end, cost: 26ms

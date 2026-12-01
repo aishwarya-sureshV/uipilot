@@ -2,7 +2,7 @@
 
 Status: **approved 2026-12-01, implemented.** Where the build proved the draft wrong, the text below is updated and the change is marked **[as built]**.
 
-Toolchain found on this machine: Node 26.8, npm 11, git, Flutter (`/opt/homebrew/bin/flutter`), Ollama. No tesseract.
+Toolchain found on this machine: Node 26.8, npm 11, git, Flutter (`/opt/homebrew/bin/flutter`), Claude Code CLI (vision). No tesseract.
 
 ---
 
@@ -14,7 +14,7 @@ Toolchain found on this machine: Node 26.8, npm 11, git, Flutter (`/opt/homebrew
 | TS execution | SDK compiled with `tsc` to `dist/` (it's a package). Lane `.ts` runs on **Node 26 native type stripping** — no ts-node/tsx. | Fewer deps. Constraint: lane code uses erasable TS only (no `enum`, no parameter properties). `tsc --noEmit` still type-checks. |
 | `.env` loading | `process.loadEnvFile()` (stdlib) | No `dotenv` dependency. |
 | Config validation | ~30-line hand-rolled reader, not zod | Flat string env vars; a schema library buys nothing here. |
-| Vision | `@midscene/web` (Playwright agent) pointed at **local Ollama** (`qwen2.5vl`) via its OpenAI-compatible endpoint | Satisfies "localhost only": no cloud model, no key. Vision is the *last* locator fallback and the captcha reader, never the primary path. |
+| Vision | **[changed 2026-12-01, at your request]** the Claude Code CLI in headless mode: `claude -p --model claude-haiku-5-5 --effort medium`, image sent inline as a stream-json user message, no tools, no session persistence, no settings sources. *Previously* Midscene + local Ollama `qwen2.5vl` (kept in git history: 4k-context Modelfile took reads from 223 s to ~10 s). | One dependency fewer (Midscene removed) and one code path for all three vision jobs. Trade-off: **no longer localhost-only** — captchas and fallback screenshots are sent to Anthropic under the CLI's logged-in account. Vision stays the *last* locator fallback and the captcha reader, never the primary path. |
 | Concurrency | One cucumber worker per lane run (no `--parallel` in v0) | Session banking + one context per persona is trivially correct single-process. Parallel needs a file lock on the bank — noted as upgrade path, not built. |
 
 ---
@@ -36,7 +36,7 @@ omniqa/
 │     │  ├─ target.ts             Target type + resolution chain (semantics → text → vision)
 │     │  ├─ flutter.ts            semantics-tree enablement + Flutter quirks
 │     │  ├─ interact.ts           InteractionService + interrupt sweep + paginate
-│     │  └─ vision.ts             Midscene wrapper: locate, readText(png)
+│     │  └─ vision.ts             `claude -p` wrapper: readText(png), locate → {x,y}, query
 │     ├─ cucumber.ts            OmniWorld + registerHooks() + profile()  [as built: one file —
 │     │                         the World needs the runtime the hooks own]
 │     ├─ runner.ts                startRun() detached + waitForVerdict()
@@ -110,7 +110,7 @@ For a `Target`, try strategies in order; first one that yields **exactly one vis
 | 2 | Label | `getByLabel` | Text fields; Flutter exposes `aria-label` on the `<input>` it overlays. |
 | 3 | Accessible-name sweep | `[aria-label="…"]`, then `getByText(…, {exact})`, then substring | Bare-string targets land here when role is unknown. |
 | 4 | Test id | `getByTestId` | Only when the app provides them. |
-| 5 | **Vision** | Midscene `aiLocate` → bbox centre → `mouse.click` | Last resort, logged as `strategy:"vision"` so overuse is visible in the progress file. Disabled by `OMNIQA_VISION=off`. |
+| 5 | **Vision** | viewport screenshot → `claude -p` returns `{x,y}` JSON (bounds-checked) → `mouse.click` | Last resort, logged as `strategy:"vision"` so overuse is visible in the progress file. Disabled by `OMNIQA_VISION=off`. |
 
 **[as built]** All DOM strategies are polled *together* in one loop (100 ms ticks, up to `OMNIQA_ACTION_TIMEOUT_MS`), in priority order each tick. Exact strategies may win immediately; fuzzy (substring) strategies only after `OMNIQA_PROBE_MS`, so a loose match can't win while the real target is still rendering. The same tick also enables Flutter semantics and sweeps interrupts — one loop handles latency, popups and Flutter boot. The draft's "short probe per strategy" charged a slow screen N probes and is gone; memoising winners was dropped as unnecessary once polling is parallel.
 
@@ -251,7 +251,10 @@ Persona resolution lives in `config.ts` (`loadConfig` for the active one, `resol
 | `OMNIQA_STATE_DIR` | `<lane>/.omniqa` | |
 | `OMNIQA_KEEP_BROWSER_ON_FAIL` | `0` | |
 | `OMNIQA_VISION` | `on` | |
-| `MIDSCENE_*` (model name / base URL) | Ollama `qwen2.5vl` on `localhost:11434/v1` | if vision on |
+| `OMNIQA_VISION_CLI` | `claude` | if vision on (CLI must be logged in: `claude auth login`) |
+| `OMNIQA_VISION_MODEL` | `claude-haiku-5-5` | |
+| `OMNIQA_VISION_EFFORT` | `medium` (low/medium/high/xhigh/max, validated) | |
+| `OMNIQA_VISION_TIMEOUT_MS` | `60000` | |
 
 Refusal format (all problems at once, not first-only):
 ```

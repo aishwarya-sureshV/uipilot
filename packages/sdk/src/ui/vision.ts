@@ -1,67 +1,101 @@
+import { spawn } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import type { Page } from 'playwright';
 
-// Local-only defaults: Ollama's OpenAI-compatible endpoint. Any MIDSCENE_* already set wins.
-const DEFAULTS: Record<string, string> = {
-  MIDSCENE_MODEL_BASE_URL: 'http://localhost:11434/v1',
-  MIDSCENE_MODEL_API_KEY: 'ollama',
-  MIDSCENE_MODEL_NAME: 'omniqa-vl', // qwen2.5vl:7b with num_ctx 4096 — see apps/demo/vision/Modelfile,
-  MIDSCENE_MODEL_FAMILY: 'qwen2.5-vl',
-};
-for (const [k, v] of Object.entries(DEFAULTS)) process.env[k] ??= v;
+export type VisionConfig = { cli: string; model: string; effort: string; timeoutMs: number };
 
-type Agent = { aiLocate(p: string): Promise<{ center: [number, number]; dpr?: number }>; aiString(p: string): Promise<string> };
+const SYSTEM = 'You are the vision layer of a UI test harness. You look at screenshots and answer exactly what is asked, with no commentary.';
 
-/** Vision layer: last-resort locating (Midscene) and reading text out of images (captchas). */
+/**
+ * Vision layer: reading text from images (captchas), last-resort locating, and on-screen questions.
+ * Backed by the Claude Code CLI in headless mode (`claude -p`): the image goes in as a stream-json
+ * user message, no tools are enabled, no session is persisted, and the reply is the final `result`
+ * event. Auth is whatever the CLI is logged in with (`claude auth login`).
+ */
 export class Vision {
-  private agents = new WeakMap<Page, Agent>();
+  private cfg: VisionConfig;
 
-  private async agent(page: Page): Promise<Agent> {
-    let a = this.agents.get(page);
-    if (!a) {
-      // Imported lazily so OMNIQA_VISION=off never loads Midscene at all.
-      const { PlaywrightAgent } = await import('@midscene/web/playwright/agent') /* not '/playwright': that pulls in @playwright/test */;
-      a = new PlaywrightAgent(page, { generateReport: false }) as unknown as Agent;
-      this.agents.set(page, a);
-    }
-    return a;
+  constructor(cfg: VisionConfig) {
+    this.cfg = cfg;
   }
 
-  /** Answer a question about what's on screen (Midscene aiString). */
-  async query(page: Page, question: string): Promise<string> {
-    return (await this.agent(page)).aiString(question);
-  }
-
-  /** Returns a CSS-pixel point for a natural-language description. */
-  async locate(page: Page, description: string): Promise<{ x: number; y: number }> {
-    const r = await (await this.agent(page)).aiLocate(description);
-    const dpr = r.dpr ?? 1;
-    return { x: r.center[0] / dpr, y: r.center[1] / dpr };
-  }
-
-  /**
-   * Read the text in an image. Talks to the same OpenAI-compatible endpoint Midscene uses, directly,
-   * because a captcha is one cropped element — sending the whole page through an agent adds noise.
-   */
-  async readText(png: Buffer, hint = 'Read the characters in this image.'): Promise<string> {
-    const res = await fetch(`${process.env.MIDSCENE_MODEL_BASE_URL}/chat/completions`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${process.env.MIDSCENE_MODEL_API_KEY}` },
-      body: JSON.stringify({
-        model: process.env.MIDSCENE_MODEL_NAME,
-        temperature: 0,
-        messages: [
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: `${hint} Reply with only those characters, no spaces, no punctuation, no explanation.` },
-              { type: 'image_url', image_url: { url: `data:image/png;base64,${png.toString('base64')}` } },
-            ],
-          },
+  private ask(png: Buffer, prompt: string): Promise<string> {
+    const args = [
+      '-p',
+      '--model', this.cfg.model,
+      '--effort', this.cfg.effort,
+      '--input-format', 'stream-json',
+      '--output-format', 'stream-json',
+      '--verbose', // required by the CLI for stream-json output in print mode
+      '--tools', '', // a vision call never needs tools
+      '--no-session-persistence',
+      '--setting-sources', '', // don't load the project's/user's hooks, plugins or CLAUDE.md into a captcha read
+      '--system-prompt', SYSTEM,
+    ];
+    const message = {
+      type: 'user',
+      message: {
+        role: 'user',
+        content: [
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } },
+          { type: 'text', text: prompt },
         ],
-      }),
+      },
+    };
+    return new Promise((ok, fail) => {
+      // cwd outside the project: the CLI must not pick up project context.
+      const child = spawn(this.cfg.cli, args, { cwd: tmpdir(), stdio: ['pipe', 'pipe', 'pipe'] });
+      let out = '', err = '';
+      const timer = setTimeout(() => child.kill('SIGKILL'), this.cfg.timeoutMs);
+      child.stdout.on('data', (d) => (out += d));
+      child.stderr.on('data', (d) => (err += d));
+      child.on('error', (e) => {
+        clearTimeout(timer);
+        fail(new Error(`vision: could not run "${this.cfg.cli}" (${e.message}) — is Claude Code installed? Set OMNIQA_VISION_CLI to its path.`));
+      });
+      child.on('close', (code, signal) => {
+        clearTimeout(timer);
+        if (signal === 'SIGKILL') return fail(new Error(`vision: ${this.cfg.model} gave no answer within OMNIQA_VISION_TIMEOUT_MS (${this.cfg.timeoutMs}ms)`));
+        const result = out
+          .split('\n')
+          .filter(Boolean)
+          .map((l) => { try { return JSON.parse(l); } catch { return undefined; } })
+          .find((e) => e?.type === 'result');
+        if (!result) return fail(new Error(`vision: claude -p exited ${code} without a result: ${(err || out).slice(0, 300)}`));
+        if (result.is_error || /^Failed to authenticate/.test(result.result ?? '')) {
+          const hint = /authenticat|login|oauth/i.test(result.result ?? '') ? ' — run `claude auth login` in a terminal' : '';
+          return fail(new Error(`vision: claude -p failed: ${String(result.result ?? result.subtype).slice(0, 300)}${hint}`));
+        }
+        ok(String(result.result ?? '').trim());
+      });
+      child.stdin.end(JSON.stringify(message) + '\n');
     });
-    if (!res.ok) throw new Error(`vision model ${process.env.MIDSCENE_MODEL_NAME} at ${process.env.MIDSCENE_MODEL_BASE_URL}: HTTP ${res.status} ${await res.text()}`);
-    const out = (await res.json()) as { choices: { message: { content: string } }[] };
-    return out.choices[0]?.message.content.trim() ?? '';
+  }
+
+  /** Read the text in an image. */
+  readText(png: Buffer, hint = 'Read the characters in this image.'): Promise<string> {
+    return this.ask(png, `${hint} Reply with only those characters, no spaces, no punctuation, no explanation.`);
+  }
+
+  /** Answer a question about what's on screen. */
+  async query(page: Page, question: string): Promise<string> {
+    return this.ask(await page.screenshot(), `${question} Reply with only the answer.`);
+  }
+
+  /** CSS-pixel point for a natural-language description, from a viewport screenshot. */
+  async locate(page: Page, description: string): Promise<{ x: number; y: number }> {
+    const png = await page.screenshot(); // viewport only
+    const v = page.viewportSize() ?? { width: 1280, height: 720 };
+    const dpr = await page.evaluate(() => window.devicePixelRatio).catch(() => 1);
+    const [w, h] = [Math.round(v.width * dpr), Math.round(v.height * dpr)];
+    const reply = await this.ask(
+      png,
+      `This screenshot is ${w}x${h} pixels. Find ${description}. Reply with only JSON: {"x": <int>, "y": <int>} for the centre of that element in this image's pixels, or {"x": null, "y": null} if it is not visible.`,
+    );
+    const json = reply.match(/\{[^}]*\}/)?.[0];
+    const p = json ? (JSON.parse(json) as { x: number | null; y: number | null }) : undefined;
+    if (!p || p.x === null || p.y === null) throw new Error(`vision: ${this.cfg.model} could not see ${description}`);
+    if (!(p.x >= 0 && p.x <= w && p.y >= 0 && p.y <= h)) throw new Error(`vision: point (${p.x},${p.y}) is outside the ${w}x${h} screenshot`);
+    return { x: p.x / dpr, y: p.y / dpr };
   }
 }

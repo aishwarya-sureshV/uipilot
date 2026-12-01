@@ -5,4 +5,3 @@ artifacts/
 .env
 apps/demo/portal/build/
 apps/demo/portal/.dart_tool/
-midscene_run/

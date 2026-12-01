@@ -1,3 +1,0 @@
-FROM qwen2.5vl:7b
-PARAMETER num_ctx 4096
-PARAMETER temperature 0

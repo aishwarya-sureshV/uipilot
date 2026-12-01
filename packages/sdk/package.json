@@ -12,7 +12,6 @@
     "test": "node --test test/"
   },
   "dependencies": {
-    "@midscene/web": "^1.18.3",
     "playwright": "^1.65.1"
   },
   "peerDependencies": {
