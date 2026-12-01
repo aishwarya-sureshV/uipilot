@@ -24,6 +24,15 @@ export type Config = {
 
 export class ConfigError extends Error {}
 
+/** Credentials for any persona key (the active one is resolved inside loadConfig). */
+export function resolvePersona(key: string, env: NodeJS.ProcessEnv = process.env): Persona {
+  const K = key.toUpperCase().replace(/[^A-Z0-9]/g, '_');
+  const u = `OMNIQA_USER_${K}_USERNAME`, p = `OMNIQA_USER_${K}_PASSWORD`;
+  const missing = [u, p].filter((k) => !env[k]);
+  if (missing.length) throw new ConfigError(`OmniQA refused persona "${key}" — missing:\n${missing.map((m) => `  • ${m}`).join('\n')}`);
+  return { key, username: env[u]!, password: env[p]! };
+}
+
 /** Load `<root>/.env` (if present) then read the contract. Collects every problem before refusing. */
 export function loadConfig(root = process.cwd(), env: NodeJS.ProcessEnv = process.env): Config {
   const envFile = resolve(root, '.env');

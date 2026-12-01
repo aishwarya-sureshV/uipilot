@@ -26,6 +26,7 @@ export function isTransient(e: unknown): boolean {
 }
 
 const dialogs = (page: Page) => page.getByRole('alertdialog').or(page.getByRole('dialog'));
+const logTarget = (t: Target) => (typeof t === 'string' ? t : JSON.parse(describe(t)));
 const norm = (s: string) => s.replace(/\s+/g, ' ').trim();
 
 export class InteractionService {
@@ -139,6 +140,15 @@ export class InteractionService {
     });
   }
 
+  /** PNG of one element (e.g. a captcha) — what the vision layer reads. */
+  capture(target: Target): Promise<Buffer> {
+    return this.act('capture', target, async () => {
+      const r = await this.resolve(target);
+      if (r.kind === 'point') throw new Error(`capture ${describe(target)}: needs a DOM target`);
+      return r.loc.screenshot();
+    });
+  }
+
   press(key: string) {
     return this.act('press', key, () => this.page.keyboard.press(key));
   }
@@ -169,7 +179,7 @@ export class InteractionService {
    * until no new rows appear, then press Next until a row matches or Next is disabled/absent.
    */
   paginate(opts: { row: Target; next: Target; match: (rowText: string) => boolean; maxPages?: number }): Promise<string | undefined> {
-    return this.log.timed('paginate', JSON.parse(describe(opts.row)), async () => {
+    return this.log.timed('paginate', logTarget(opts.row), async () => {
       for (let p = 0; p < (opts.maxPages ?? 20); p++) {
         const seen = new Set<string>();
         let first: string | undefined;
@@ -200,7 +210,7 @@ export class InteractionService {
     this.lastStrategy = '';
     return this.log.timed(
       call,
-      typeof target === 'string' ? target : JSON.parse(describe(target as Target)),
+      logTarget(target as Target),
       async () => {
         for (let attempt = 0; ; attempt++) {
           if (this.beforeAction && !this.handling) await this.beforeAction();
