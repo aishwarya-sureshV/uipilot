@@ -1,0 +1,281 @@
+{
+  "feature": "Settlement Config",
+  "title": "Settlement config: empty state \u2192 validation \u2192 create in UI \u2192 listed \u2192 paginate (API-seeded) \u2192 filter",
+  "steps": [
+    {
+      "do": "open",
+      "screen": "settlement-list"
+    },
+    {
+      "do": "fill",
+      "target": {
+        "label": "Enter Field Value"
+      },
+      "value": "${ns}"
+    },
+    {
+      "do": "tap",
+      "target": "Get Settlement Configs"
+    },
+    {
+      "do": "see",
+      "target": {
+        "text": "No settlement configs found"
+      },
+      "why": "empty state: nothing in this run's namespace yet"
+    },
+    {
+      "do": "tap",
+      "target": "Add New Settlement Config"
+    },
+    {
+      "do": "fill",
+      "target": {
+        "label": "Settlement Config Name"
+      },
+      "value": "${ns}-UI"
+    },
+    {
+      "do": "tap",
+      "target": "Submit"
+    },
+    {
+      "do": "see",
+      "target": {
+        "text": "Settlement Type is mandatory"
+      },
+      "why": "server validation order: name, then settlement type"
+    },
+    {
+      "do": "tap",
+      "target": "Ok"
+    },
+    {
+      "do": "select",
+      "target": {
+        "role": "button",
+        "name": "/^Settlement Type:/"
+      },
+      "option": "NEFT"
+    },
+    {
+      "do": "select",
+      "target": {
+        "role": "button",
+        "name": "/^Sub Product:/"
+      },
+      "option": "Prepaid Gift"
+    },
+    {
+      "do": "select",
+      "target": {
+        "role": "button",
+        "name": "/^Link Name:/"
+      },
+      "option": "GIFT-1001-1",
+      "search": "1001"
+    },
+    {
+      "do": "select",
+      "target": {
+        "role": "button",
+        "name": "/^Wallet Transaction Direction/"
+      },
+      "option": "CREDIT"
+    },
+    {
+      "do": "select",
+      "target": {
+        "role": "button",
+        "name": "/^Wallet Transaction Type:/"
+      },
+      "option": "LOAD_CREDIT",
+      "search": "load"
+    },
+    {
+      "do": "select",
+      "target": {
+        "role": "button",
+        "name": "/^Transaction Types:/"
+      },
+      "options": [
+        "REFUND_CREDIT"
+      ],
+      "search": "refund",
+      "why": "multi-select picker"
+    },
+    {
+      "do": "tap",
+      "target": "Done"
+    },
+    {
+      "do": "fill",
+      "target": {
+        "label": "Recon File Account Number"
+      },
+      "value": "123456789012"
+    },
+    {
+      "do": "fill",
+      "target": {
+        "label": "Credit/Debit Account Number"
+      },
+      "value": "123456789013"
+    },
+    {
+      "do": "fill",
+      "target": {
+        "label": "Source"
+      },
+      "value": "WEB"
+    },
+    {
+      "do": "fill",
+      "target": {
+        "label": "Teller Id"
+      },
+      "value": "T001"
+    },
+    {
+      "do": "fill",
+      "target": {
+        "label": "Teller Branch"
+      },
+      "value": "BR01"
+    },
+    {
+      "do": "tap",
+      "target": "Submit"
+    },
+    {
+      "do": "see",
+      "target": {
+        "text": "Settlement config created"
+      },
+      "why": "success toast"
+    },
+    {
+      "do": "see",
+      "target": "Get Settlement Configs",
+      "why": "after the toast the form navigates back to the list"
+    },
+    {
+      "do": "fill",
+      "target": {
+        "label": "Enter Field Value"
+      },
+      "value": "${ns}"
+    },
+    {
+      "do": "tap",
+      "target": "Get Settlement Configs"
+    },
+    {
+      "do": "see",
+      "target": {
+        "text": "${ns}-UI"
+      },
+      "why": "the record created in the UI is listed"
+    },
+    {
+      "do": "api",
+      "call": "POST /config/create",
+      "repeat": 11,
+      "as": "seeded",
+      "why": "pagination needs >10 rows; setup, not under test",
+      "body": {
+        "name": "${ns}-API-${i}",
+        "settlementType": "NEFT",
+        "subProductId": "SP1",
+        "linkName": "GIFT-1001-1",
+        "walletTxnDirection": "CREDIT",
+        "walletTxnType": "LOAD_CREDIT",
+        "transactionTypes": [
+          "REFUND_CREDIT"
+        ],
+        "reconFileAccountNumber": "123456789012",
+        "creditDebitAccountNumber": "123456789013",
+        "source": "WEB",
+        "tellerId": "T001",
+        "tellerBranch": "BR01"
+      }
+    },
+    {
+      "do": "tap",
+      "target": "Get Settlement Configs"
+    },
+    {
+      "do": "see",
+      "target": {
+        "text": "Page 1 of 2 \u00b7 12 total"
+      }
+    },
+    {
+      "do": "tap",
+      "target": "Next page"
+    },
+    {
+      "do": "see",
+      "target": {
+        "text": "Page 2 of 2 \u00b7 12 total"
+      }
+    },
+    {
+      "do": "see",
+      "target": {
+        "text": "${ns}-UI"
+      },
+      "why": "oldest of the 12 (newest are listed first) lands on page 2"
+    },
+    {
+      "do": "fill",
+      "target": {
+        "label": "Enter Field Value"
+      },
+      "value": "${ns}-API-3"
+    },
+    {
+      "do": "tap",
+      "target": "Get Settlement Configs"
+    },
+    {
+      "do": "see",
+      "target": {
+        "text": "Page 1 of 1 \u00b7 1 total"
+      },
+      "why": "filter narrows to exactly one"
+    },
+    {
+      "do": "see",
+      "target": {
+        "text": "${ns}-API-3"
+      }
+    },
+    {
+      "do": "gone",
+      "target": {
+        "text": "${ns}-UI"
+      }
+    }
+  ],
+  "cleanup": [
+    {
+      "do": "api",
+      "call": "GET /config/list",
+      "query": {
+        "field": "name",
+        "value": "${ns}",
+        "size": 100
+      },
+      "as": "mine"
+    },
+    {
+      "do": "api",
+      "call": "POST /config/revoke",
+      "each": "mine.items",
+      "body": {
+        "id": "${it.id}"
+      }
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "name": "@omniqa/agent",
+  "private": true,
+  "type": "module",
+  "bin": { "omniqa-agent": "src/cli.ts" },
+  "scripts": { "typecheck": "tsc -p . --noEmit", "test": "node --test test/" },
+  "dependencies": { "@omniqa/sdk": "*", "@omniqa/driver-utils": "*", "playwright": "^1.65.1" }
+}

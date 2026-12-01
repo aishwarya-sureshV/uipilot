@@ -1,0 +1,9 @@
+{
+  "name": "@omniqa/driver-utils",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": { "build": "tsc -p .", "test": "node --test test/" },
+  "dependencies": { "@omniqa/sdk": "*", "playwright": "^1.65.1" }
+}

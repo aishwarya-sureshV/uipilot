@@ -1,0 +1,76 @@
+# OmniQA UI agent: handover (2026-12-01)
+
+Read this first, then `docs/AGENT.md` (design + "as built" notes). Nothing is committed yet: `git status` in `~/Documents/omniqa` shows `docs/AGENT.md`, `docs/HANDOVER.md`, `packages/agent/`, `packages/driver-utils/`, `lanes/wallet-admin/`, and `package-lock.json`.
+
+## Goal (user's words, condensed)
+Input: only a feature name. The agent discovers the UI journey from frontend + services source and the live app, writes it, fixes issues itself, and ends with a **green journey** in **Gherkin** on the user's cucumber+Playwright SDK (`packages/sdk`). It must scale to other teams and apps (Flutter web). Target environment: **one account** (max 2), a second tab kills the first; a fast model (e.g. GLM 5.3 Flash) behind a **Claude-Code-like harness** with **128k input / 32k output per response**. Here: `claude -p`, Haiku 5.5, high effort.
+
+## Standing rules from the user (also in memory)
+- **No caps anywhere.** A run ends only at GREEN or a CONFIRMED app bug. Stuck = escalate (heal, then re-plan from checkpoint, then re-plan from scratch, alternating). Time budgets are not acceptable; focus on speed.
+- **Claude fixes only tool/harness bugs.** Never author, edit or prune agent outputs: journeys, heals, lessons, learned driver fixes, findings. Don't change the tool between a run's start and its result. Label each change "tool bug" or "agent shortfall".
+- Don't hand the user code tasks (no Learn-by-Doing). Claude starts and stops servers itself.
+- **Clear everything before each feature run** (from-zero measurements): `lanes/wallet-admin/{artifacts,features,findings,lessons.json,.omniqa}`, `journeys/*.agent.json`, `packages/driver-utils/learned/*`, held browser, server data (restart).
+- Parallelise as much as possible; LLM calls don't use the app account.
+- Test only on `wallet-admin` until told otherwise.
+
+## Layout
+- `packages/sdk`: the user's SDK. **Read-only.**
+- `packages/driver-utils`: Flutter-semantics driver over the SDK (built with `tsc`, so run `npx tsc -p .` after edits). `src/flutter.ts` (probes, hit-test, typing), `src/signatures.ts` (15+ signatures + verdicts), `src/driver.ts` (verbs, triage queue, fixes, **learned-fix loader** + restricted FixKit; "done" only if the fix acted), `src/hold.ts` (held Chromium over CDP, survives agent restarts), `learned/` (agent-written fixes, loaded at runtime).
+- `packages/agent` (runs as raw TS, no build):
+  - `cli.ts`: `omniqa-agent "<feature>" --lane <lane>`, `"A" "B"` (multi), `slice`, `run <journey.json> [--resume dir]`.
+  - `agent.ts`: the loop. Slice, probe, **live-traffic slice check**, plan or reuse, execute, then heal / learn / escalate; then the **review gate**, regression (unit + bench), emit, cucumber confirmation. `runMany` = parallel slices, then per-account workers.
+  - `index.ts`: **LLM discovery (default)**. LLM-written card per file (cached by content hash, parallel, concurrency 8), then LLM search over the cards (sharded under the input cap). **Wired in, but not yet used by a feature run.**
+  - `find.ts`: grep + link-following (`discovery: 'grep'` fallback); `batches()`.
+  - `discover.ts`: observed API calls from the probe, `missing()`, path-tail search, guided search, vocabulary + phrase resolution.
+  - `slice.ts`: LLM reads code into a slice (`augment`, `unionMerge`, `merge`).
+  - `plan.ts`: plan, heal (whole journey + run variables + lesson field), replan, assertions.
+  - `learn.ts`: driver-fix search. 20 min/gap, 3 parallel hypotheses per round (targeting / timing / method), verified on the held page, "notDriver" exit.
+  - `exec.ts`: interpreter, TokenSniffer (bearer token for API seeding), keepAlive, replay after an interrupt, empty-assertion evidence.
+  - `review.ts`: grounding, masked-expectation, vacuous-assertion, LLM intent review, `review.md`.
+  - `dsl.ts`: journey language + lint.
+  - `gherkin.ts`: single phrase table (journey ⇄ Gherkin), round-trip tested.
+  - `emit.ts`: `.feature` + frozen `.screens.json`.
+  - `cucumber.ts`: generic step library (two defineSteps: doc-string / not).
+  - `llm.ts`: `claude-cli` (configurable `cli`, `args`, `promptVia`, `parse`) and `openai` adapters, truncation retry, `tokenReport`.
+- `lanes/wallet-admin`: `agent.config.ts` (sources, llm, keepAlive, bench, discovery), `app.ts` (held browser + login via the test captcha hook), `bench.ts` (driver regression bench, 6 hostile cases), `support/journey.ts`, `journeys/settlement-config.json` (hand-written reference; keep).
+
+## How to run
+```bash
+cd ~/Documents/wallet-admin && PORTAL_PORT=8090 TEST_CAPTCHA=1 node server/index.js   # in the background; API :8081, auth :9000
+cd ~/Documents/omniqa && node packages/agent/src/cli.ts "View Transaction" --lane lanes/wallet-admin
+node lanes/wallet-admin/bench.ts                      # driver regression
+(cd packages/driver-utils && npx tsc -p . && node --test test/)   # 16 tests
+(cd packages/agent && npx tsc -p . && node --test test/)          # 36 tests
+```
+**State at handover:** the wallet-admin server and held browser are **stopped**, and all run state is **cleared** (ready for a from-zero run).
+
+## Results so far (wallet-admin, Haiku 5.5 high)
+| Feature | Result | Notes |
+|---|---|---|
+| Settlement Config | GREEN (earlier build) | 55/55 cucumber, 271 s, 3 LLM calls |
+| Auto Top Up Config | RED after 5 runs (old give-up rules) | ~20 journey heals (wizard misread, money mask "1" = 0.01); 2 driver fixes learned. **Re-run under the no-cap loop + review gate** |
+| Limits | GREEN 59/59 cucumber, 43.5 min, 45 LLM calls, 13 heals, 7 escalations, 3 learned fixes | Coverage partial: mapping screens used a seed limit and no mapping was submitted. Ran before the review gate existed; would fail it |
+| View Transaction | not finished | 1st attempt: grep found 1 screen / 0 endpoints. 2nd (link-following) was stopped to use LLM discovery. **Next: run it from zero with LLM discovery** |
+
+Learned driver fixes the agent wrote itself (all cleared since): COVERED_TAP_TARGET, LABEL_ON_CONTAINER_NAME_SUFFIX, DIGIT_FILL_WRAPPER_INERT, PICKER_VIRTUALISED_UNSELECTED, PICKER_ZERO_RESULTS_STALE, TARGET_BELOW_FOLD / OFFSCREEN_TARGET / TAPPABLE_BELOW_FOLD_NO_LIVE (same root cause, 3×). Most verified on the 1st attempt, in 23–46 s.
+
+LLM discovery check: correct files for "View Transaction", "Settlement Rules" and "freeze a customer's wallet" (a description); index 31 s (4 calls), search 7–13 s, ~7.6k input tokens.
+
+Token peaks: input 30.6k (slice), **output up to 40k (replan) — over the target's 32k output cap**.
+
+## Next steps, in order
+1. **View Transaction from zero with LLM discovery** (clear everything first). Check `features/view-transaction.review.md`, the cucumber count, and coverage by hand.
+2. **Output-cap work for the target model:** `maxInputTokens` / `maxOutputTokens` in the lane llm config; size slice batches from it; trim heal/replan context near the cap; tell planners their output budget (short `why`); `effortFor: { replan: 'medium' }` in the work lane; flag >80% in `tokenReport`.
+3. Feature 1 (Auto Top Up Config) from zero under the new loop.
+4. **Learned-fix dedup:** before saving, if an existing learned fix's `match()` fires on the failure, extend it instead of adding a near-copy.
+5. Per-case sections in the emitted features (planner tags the coverage case; report per case); friendlier phrases.
+6. **Portability** (distribution: an internal npm registry): build `packages/agent` to `dist` with a bin; learned/lessons/findings into the user repo's `.omniqa/`; auth as config data (generic held-browser login); `omniqa-agent init` + `doctor`; prove with `npm pack` into a scratch repo. Don't publish (that's the user's step).
+7. **The target harness (`<your-harness>`):** its flags differ from Claude's (`-p PROMPT` as an argument, `--output-format`, `--max-steps`, `--cwd`; no system-prompt/tools/model flags). The user ran the test commands and **got no output**; the diagnostic commands (exit code, plain/json/stream-json, `--max-steps 1`, `--export`) are still waiting for their reply. The adapter supports `promptVia: 'arg'` (120 KB guard), custom `args` and `parse`. Ask whether a direct OpenAI-compatible GLM endpoint exists (cleaner).
+8. **Invoice Ninja** (approved by the user after the wallet features): Flutter admin-portal + Laravel backend via the official dockerfiles. Needs Docker Desktop running (not running now). Downloads need the user's go-ahead (already given for this repo).
+9. **Toll platform issuer** (`~/Documents/toll-platform`): only after the above, per the user.
+10. Monorepo batching quality: split batches lost validation messages (19 vs 30); group batches by related code and shared helpers before relying on them.
+
+## Known open issues
+- Coverage floor counts assertions; empty ones are caught only by the review gate (new, not yet exercised in a full run).
+- `catalog.dart` outranks `txn.dart` in grep link-following (irrelevant with LLM discovery).
+- Vision fallback with Haiku is weak on captchas (4/4 misreads at low; Haiku 5.5 returned empty).

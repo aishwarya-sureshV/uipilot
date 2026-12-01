@@ -1,0 +1,117 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { asRegex, describeStep, type Journey, type JTarget, type Step } from './dsl.ts';
+import type { Evidence } from './exec.ts';
+import { walk } from './find.ts';
+import type { Llm } from './llm.ts';
+import type { Slice } from './slice.ts';
+
+// The review gate: a journey that went green is NOT done until this passes. It looks for the
+// hallucinations that do NOT fail a run: assertions that pass whatever the app does, expectations a
+// heal rewrote to match the app (a hidden bug), invented values, and coverage cases that vanished.
+
+export type ReviewIssue = { kind: 'ungrounded' | 'masked' | 'vacuous' | 'coverage' | 'intent'; step?: number; detail: string };
+export type Review = { pass: boolean; issues: ReviewIssue[]; cases: { case: string; covered: string; steps?: number[] }[]; fix?: string; ms: number };
+
+const templated = (s: string) => s.includes('${');
+const literalOf = (t: JTarget): string | undefined => (typeof t === 'string' ? t : 'label' in t ? t.label : 'text' in t ? t.text : t.name);
+
+/** The whole source corpus, once per review: grounding checks are substring/regex tests against it. */
+export function sourceCorpus(roots: string[]): string {
+  const parts: string[] = [];
+  for (const r of roots) for (const f of walk(r)) parts.push(readFileSync(f, 'utf8'));
+  return parts.join('\n');
+}
+
+/** Literals the journey ASSERTS or CHOOSES (typed field values are inputs and may be invented). */
+function claims(s: Step): string[] {
+  switch (s.do) {
+    case 'see':
+    case 'gone':
+    case 'tap':
+      return [literalOf(s.target)].filter((x): x is string => !!x);
+    case 'text':
+      return [literalOf(s.target), s.expect].filter((x): x is string => !!x);
+    case 'select':
+      return s.options ?? (s.option ? [s.option] : []);
+    case 'page':
+      return [literalOf(s.find)].filter((x): x is string => !!x);
+    default:
+      return [];
+  }
+}
+
+const found = (lit: string, corpus: string) => {
+  const re = asRegex(lit);
+  if (re) return re.test(corpus) || corpus.split('\n').some((l) => re.test(l.trim()));
+  // Source strings are often built ("Page ${p} of ${n}"): also accept a match of the literal's longest non-numeric run.
+  if (corpus.includes(lit)) return true;
+  const core = lit.split(/\d+/).sort((a, b) => b.length - a.length)[0]?.trim();
+  return !!core && core.length >= 6 && corpus.includes(core);
+};
+
+const COVERAGE = ['empty state', 'validation error from the server', 'create via UI + success', 'listed after create', 'related screens show it', 'pagination', 'filtering narrows the list', 'update', 'state change (enable/disable/toggle)', 'cleanup'];
+
+const SYSTEM = `You are the REVIEWER of an automated UI journey that already passed. You did not write it. Your job is to catch what a passing run cannot show: missing coverage, assertions that prove nothing, and expectations that were bent to match the app.
+For each coverage case, decide from the journey's steps: "yes" (a real action + a real assertion of its effect), "vacuous" (only an assertion that would pass anyway), "missing", or "n/a" (the feature has no such thing, per the slice).
+Fail the review if any case the slice supports is "missing" or "vacuous", or if a flagged issue below is real. Give fix instructions a planner can follow.
+Reply with ONLY: {"cases":[{"case":"","covered":"yes|vacuous|missing|n/a","steps":[0]}],"problems":[""],"pass":true,"fix":"what the journey must add or change"}`;
+
+export async function review(o: {
+  llm: Llm;
+  journey: Journey;
+  firstPlan: Journey;
+  slice: Slice;
+  corpus: string; // source
+  observed: string; // live snapshots + API data seen this run
+  evidence?: Evidence;
+  file?: string; // review.md
+}): Promise<Review> {
+  const t0 = Date.now();
+  const issues: ReviewIssue[] = [];
+  const planned = new Set(o.firstPlan.steps.flatMap(claims));
+  o.journey.steps.forEach((s, i) => {
+    for (const lit of claims(s)) {
+      if (templated(lit)) continue;
+      const inSource = found(lit, o.corpus);
+      const seen = found(lit, o.observed);
+      // Changed by a heal/re-plan and only matching what the app shows now: maybe a bug made "expected".
+      if (!planned.has(lit) && !inSource && seen && (s.do === 'see' || s.do === 'text')) issues.push({ kind: 'masked', step: i, detail: `"${lit}" was not in the first plan and is not in the source; it only matches what the app shows. If the source says something else, this hides a product bug.` });
+      else if (!inSource && !seen) issues.push({ kind: 'ungrounded', step: i, detail: `"${lit}" appears nowhere in the source, the live screens or the API data: invented` });
+    }
+  });
+  o.journey.steps.forEach((s, i) => {
+    if ((s.do === 'see' || s.do === 'text') && o.evidence?.visibleBefore.get(i)) issues.push({ kind: 'vacuous', step: i, detail: `${describeStep(s)} was already true BEFORE the action that should cause it` });
+    if (s.do === 'gone' && o.evidence && !o.evidence.everSeen.get(i)) issues.push({ kind: 'vacuous', step: i, detail: `${describeStep(s)}: the target was never on screen during the run, so "gone" proves nothing` });
+  });
+
+  const user = `COVERAGE CASES: ${JSON.stringify(COVERAGE)}
+FEATURE SLICE (screens, endpoints): ${JSON.stringify({ screens: o.slice.screens.map((s) => ({ id: s.id, title: s.title, controls: s.controls.map((c) => c.label), related: s.related })), endpoints: o.slice.endpoints.map((e) => `${e.method} ${e.path}: ${e.purpose}`), notes: o.slice.notes })}
+FINAL JOURNEY (indexed): ${JSON.stringify(o.journey.steps.map((s, i) => ({ i, ...s })))}
+CLEANUP: ${JSON.stringify(o.journey.cleanup ?? [])}
+FIRST PLAN (before any heal), for comparison: ${JSON.stringify(o.firstPlan.steps.map((s, i) => ({ i, ...s })))}
+DETERMINISTIC FINDINGS: ${JSON.stringify(issues)}`;
+  const r = await o.llm.json<{ cases: Review['cases']; problems: string[]; pass: boolean; fix?: string }>('review', SYSTEM, user);
+  for (const c of r.cases ?? []) if (c.covered === 'missing' || c.covered === 'vacuous') issues.push({ kind: 'coverage', detail: `${c.case}: ${c.covered}` });
+  for (const p of r.problems ?? []) issues.push({ kind: 'intent', detail: p });
+  // Deterministic "invented" and "masked" findings fail the gate on their own; the LLM can't wave them through.
+  const pass = !!r.pass && !issues.some((x) => x.kind === 'ungrounded' || x.kind === 'masked' || x.kind === 'coverage');
+  const out: Review = { pass, issues, cases: r.cases ?? [], fix: r.fix, ms: Date.now() - t0 };
+  if (o.file) writeFileSync(o.file, render(o.journey, out));
+  return out;
+}
+
+function render(j: Journey, r: Review): string {
+  const lines = [`# Review: ${j.feature}`, ``, `**${r.pass ? 'PASS' : 'FAIL'}** (${Math.round(r.ms / 1000)}s)`, ``, `## Coverage`, ``, `| Case | Covered | Steps |`, `|---|---|---|`];
+  for (const c of r.cases) lines.push(`| ${c.case} | ${c.covered} | ${(c.steps ?? []).join(', ')} |`);
+  lines.push(``, `## Findings`, ``);
+  if (!r.issues.length) lines.push(`None.`);
+  for (const x of r.issues) lines.push(`- **${x.kind}**${x.step !== undefined ? ` (step ${x.step})` : ''}: ${x.detail}`);
+  if (r.fix) lines.push(``, `## Fix asked for`, ``, r.fix);
+  return lines.join('\n') + '\n';
+}
+
+/** Lessons are kept only if every label they quote exists in the source or was seen live. */
+export function groundedLesson(lesson: string, corpus: string, observed: string): boolean {
+  const quoted = [...lesson.matchAll(/["'‘“]([^"'’”]{2,60})["'’”]/g)].map((m) => m[1]);
+  return quoted.every((q) => found(q, corpus) || found(q, observed));
+}
