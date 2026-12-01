@@ -1,0 +1,19 @@
+{
+  "name": "@omniqa/sdk",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "omniqa": "dist/bin/omniqa.js"
+  },
+  "scripts": {
+    "build": "tsc -p .",
+    "test": "node --test test/"
+  },
+  "dependencies": {
+    "@cucumber/cucumber": "^13.3.0",
+    "@midscene/web": "^1.18.3",
+    "playwright": "^1.65.1"
+  }
+}

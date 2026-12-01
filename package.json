@@ -1,0 +1,13 @@
+{
+  "name": "omniqa",
+  "private": true,
+  "type": "module",
+  "workspaces": ["packages/*", "lanes/*", "apps/demo/auth"],
+  "scripts": {
+    "build": "npm run build -w @omniqa/sdk",
+    "typecheck": "tsc -p packages/sdk --noEmit && tsc -p lanes/demo --noEmit",
+    "demo:apps": "node apps/demo/auth/server.ts",
+    "lane": "npm run build && npm test -w @omniqa/lane-demo"
+  },
+  "devDependencies": { "typescript": "^5.9.0", "@types/node": "^24.0.0" }
+}
