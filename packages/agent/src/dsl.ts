@@ -9,7 +9,8 @@ export type JTarget = string | { role: string; name?: string; nth?: number } | {
 
 export type Step = { why?: string } & (
   | { do: 'open'; screen: string } // a slice screen id: walk there in-app from home
-  | { do: 'tap' | 'see' | 'gone'; target: JTarget }
+  | { do: 'tap'; target: JTarget; holdMs?: number } // holdMs: press and hold (hold-to-confirm, long-press)
+  | { do: 'see' | 'gone'; target: JTarget }
   | { do: 'fill'; target: JTarget; value: string }
   | { do: 'select'; target: JTarget; option?: string; options?: string[]; search?: string } // options = multi-select (picker stays open)
   | { do: 'text'; target: JTarget; expect: string } // expect may be "/regex/"

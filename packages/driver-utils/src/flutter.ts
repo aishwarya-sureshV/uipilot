@@ -18,6 +18,8 @@ export type Node = {
   /** Does a pointer at the centre land on this node? null = this node can't be hit-tested (pointer-events off). */
   hitOk: boolean | null;
   inDialog: boolean;
+  /** Selected/checked/current per the engine (Flutter web marks a selected segment or tab with aria-current). */
+  selected: boolean;
 };
 
 /** Whole-tree health at one instant. Cheap (one evaluate); also the per-step baseline. */
@@ -85,6 +87,7 @@ export async function nodes(loc: Locator): Promise<Node[]> {
             return interactive ? false : null;
           })(),
           inDialog: !!e.closest('[role=dialog],[role=alertdialog]'),
+          selected: ['aria-current', 'aria-selected', 'aria-checked', 'aria-pressed'].some((a) => e.getAttribute(a) === 'true'),
         };
       });
     })
@@ -140,9 +143,14 @@ export async function rearm(page: Page) {
 const centre = (n: Node) => ({ x: n.rect[0] + n.rect[2] / 2, y: n.rect[1] + n.rect[3] / 2 });
 
 /** A real pointer tap at the node's centre. DOM clicks can land on inert overlay nodes; Flutter's own hit-test can't. */
-export async function tapAt(page: Page, n: Node) {
+/** Pointer tap at the node's centre; holdMs > 0 = press and hold (long-press / hold-to-confirm controls). */
+export async function tapAt(page: Page, n: Node, holdMs = 0) {
   const { x, y } = centre(n);
-  await page.mouse.click(x, y);
+  if (!holdMs) return page.mouse.click(x, y);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.waitForTimeout(holdMs);
+  await page.mouse.up();
 }
 
 /**
@@ -197,7 +205,7 @@ export const fingerprint = (page: Page) =>
     .evaluate(() => {
       const all = document.querySelectorAll('flt-semantics');
       let h = 0;
-      for (const e of all) for (const ch of (e.getAttribute('aria-label') || '') + (e.getAttribute('aria-checked') || '') + (e.getAttribute('aria-expanded') || '') + (e.getAttribute('aria-selected') || '')) h = (h * 31 + ch.charCodeAt(0)) | 0;
+      for (const e of all) for (const ch of (e.getAttribute('aria-label') || [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('')) + (e.getAttribute('aria-checked') || '') + (e.getAttribute('aria-expanded') || '') + (e.getAttribute('aria-selected') || '') + (e.getAttribute('aria-current') || '') + (e.getAttribute('aria-pressed') || '')) h = (h * 31 + ch.charCodeAt(0)) | 0;
       return `${location.href}|${all.length}|${h}`;
     })
     .catch(() => 'navigating');
@@ -239,8 +247,8 @@ export const outline = (page: Page, max = 250) =>
         if (lines.length >= cap) return;
         if (e.tagName === 'FLT-SEMANTICS' || e.tagName === 'INPUT') {
           const r = e.getBoundingClientRect();
-          const name = (e.getAttribute('aria-label') || '').slice(0, 40);
-          lines.push(`${'  '.repeat(depth)}${e.getAttribute('role') ?? '-'} "${name}" [${[r.x, r.y, r.width, r.height].map(Math.round)}]${e.hasAttribute('flt-tappable') ? ' tappable' : ''} pe=${getComputedStyle(e).pointerEvents}${e.getAttribute('aria-disabled') === 'true' ? ' disabled' : ''}`);
+          const name = (e.getAttribute('aria-label') || [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim()).replace(/\s+/g, ' ').slice(0, 60);
+          lines.push(`${'  '.repeat(depth)}${e.getAttribute('role') ?? '-'} "${name}" [${[r.x, r.y, r.width, r.height].map(Math.round)}]${e.hasAttribute('flt-tappable') ? ' tappable' : ''} pe=${getComputedStyle(e).pointerEvents}${e.getAttribute('aria-disabled') === 'true' ? ' disabled' : ''}${['aria-current', 'aria-selected', 'aria-checked', 'aria-pressed'].some((a) => e.getAttribute(a) === 'true') ? ' selected' : ''}`);
         }
         for (const c of e.children) walk(c, e.tagName === 'FLT-SEMANTICS' ? depth + 1 : depth);
       };

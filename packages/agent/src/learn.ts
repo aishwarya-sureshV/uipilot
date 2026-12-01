@@ -29,7 +29,7 @@ KIT (the only API you have; no page, no evaluate, no DOM access):
   await kit.nodes(target) → [{role, name, rect:[x,y,w,h], tappable, input, disabled, inView, hitOk, inDialog}]   target: "Label" | {role,name} | {label} | {text}
   await kit.unnamedDialogRows() → [[x,y,w,h], ...] tappable rows in the open dialog with NO name, in visual order
   await kit.responses() → [{url, status, json}] API responses since the step began (the app's own data)
-  await kit.tapRect([x,y,w,h]) · await kit.tapNode(node) · await kit.activate(target, i)  (direct activation of the i-th match, bypasses covers)
+  await kit.tapRect([x,y,w,h]) · await kit.tapNode(node) · await kit.holdNode(node, ms)  (press and hold, then release) · await kit.activate(target, i)  (direct activation of the i-th match, bypasses covers)
   await kit.press('Escape') · await kit.type('text') · await kit.wheel(400) · await kit.wait(ms ≤ 5000) · await kit.waitNetwork()
   await kit.rearm() (re-enable a dropped semantics tree) · await kit.reopen() (picker: close + open again) · await kit.openerText() (picker's current label)
 RULES:

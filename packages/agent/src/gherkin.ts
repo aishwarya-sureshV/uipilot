@@ -41,6 +41,7 @@ export const PHRASES: Phrase[] = [
   { kind: 'select', keyword: 'When', re: new RegExp(`^I search ${Q} and (choose|tick) ((?:${Q}(?:, )?)+) in ${T}$`), write: () => '', read: (m) => sel(m[2] === 'tick', options(m[3]), m.at(-1)!, uq(m[1])) },
   { kind: 'select', keyword: 'When', re: new RegExp(`^I (choose|tick) ((?:${Q}(?:, )?)+) in ${T}$`), write: () => '', read: (m) => sel(m[1] === 'tick', options(m[2]), m.at(-1)!) },
   { kind: 'fill', keyword: 'When', re: new RegExp(`^I fill ${T} with ${Q}$`), write: (s) => { const f = s as Extract<Step, { do: 'fill' }>; return `I fill ${targetText(f.target)} with ${q(f.value)}`; }, read: (m) => ({ do: 'fill', target: parseTarget(m[1]), value: uq(m[2]) }) },
+  { kind: 'tap', keyword: 'When', re: new RegExp(`^I press and hold ${T} for (\\d+) ms$`), write: (s) => { const t = s as Extract<Step, { do: 'tap' }>; return t.holdMs ? `I press and hold ${targetText(t.target)} for ${t.holdMs} ms` : ''; }, read: (m) => ({ do: 'tap', target: parseTarget(m[1]), holdMs: Number(m[2]) }) },
   { kind: 'tap', keyword: 'When', re: new RegExp(`^I tap ${T}$`), write: (s) => `I tap ${targetText((s as { target: JTarget }).target)}`, read: (m) => ({ do: 'tap', target: parseTarget(m[1]) }) },
   { kind: 'press', keyword: 'When', re: new RegExp(`^I press ${Q}$`), write: (s) => `I press ${q((s as { key: string }).key)}`, read: (m) => ({ do: 'press', key: uq(m[1]) }) },
   { kind: 'page', keyword: 'When', re: new RegExp(`^I page with ${T} until I see ${T}(?: within (\\d+) pages)?$`), write: (s) => { const p = s as Extract<Step, { do: 'page' }>; return `I page with ${targetText(p.next)} until I see ${targetText(p.find)}${p.max ? ` within ${p.max} pages` : ''}`; }, read: (m) => ({ do: 'page', next: parseTarget(m[1]), find: parseTarget(m[2]), ...(m[3] ? { max: Number(m[3]) } : {}) }) },
@@ -63,7 +64,7 @@ export function toGherkin(s: Step): { keyword: 'Given' | 'When' | 'Then'; text: 
     const verb = s.options ? 'tick' : 'choose';
     return { keyword: 'When', text: s.search ? `I search ${q(s.search)} and ${verb} ${opts} in ${targetText(s.target)}` : `I ${verb} ${opts} in ${targetText(s.target)}` };
   }
-  const p = PHRASES.find((x) => x.kind === s.do)!;
+  const p = PHRASES.find((x) => x.kind === s.do && x.write(s) !== '')!; // e.g. a held tap has its own phrase
   const text = p.write(s);
   if (s.do === 'api') {
     const { do: _d, why: _w, call: _c, ...rest } = s;

@@ -46,6 +46,8 @@ export type FixKit = {
   responses(): Promise<{ url: string; status: number; json: unknown }[]>;
   tapRect(rect: [number, number, number, number]): Promise<void>;
   tapNode(n: Node): Promise<void>;
+  /** Press and hold the node for ms (a hold-to-confirm or long-press control), then release. */
+  holdNode(n: Node, ms: number): Promise<void>;
   /** Fire the engine's tap action on the i-th matching element directly (bypasses whatever covers it). */
   activate(t: Target, i?: number): Promise<void>;
   press(key: string): Promise<void>;
@@ -158,18 +160,20 @@ export class Driver {
    * Then prove an effect (tree, URL, or a request). No effect → activate the element itself once;
    * still nothing → SILENT_NO_OP. ponytail: a tap whose only effect lands after 1.2s reads as a no-op; raise noEffectMs if an app is that slow to react.
    */
-  tap(t: Target) {
+  tap(t: Target, o: { holdMs?: number } = {}) {
     return this.run('tap', t, async (n, el) => {
       const before = await fingerprint(this.page);
       const req0 = this.requests;
-      if (n.hitOk === false) await el.evaluate((e) => (e as HTMLElement).click());
-      else await tapAt(this.page, n);
+      if (n.hitOk === false && !o.holdMs) await el.evaluate((e) => (e as HTMLElement).click());
+      else await tapAt(this.page, n, o.holdMs); // a hold needs the pointer: direct activation is a click
       if (await this.changed(before, req0)) return;
+      if (o.holdMs) throw new NoEffect(`SILENT_NO_OP: holding ${describeTarget(t)} for ${o.holdMs}ms changed nothing`);
       await el.evaluate((e) => (e as HTMLElement).click()).catch(() => {});
       if (await this.changed(before, req0)) {
         this.record({ sig: 'SILENT_NO_OP', verb: 'tap', target: describeTarget(t), url: this.page.url(), fixedBy: 'absorbed' });
         return;
       }
+      if (n.selected) return; // already the selected segment/tab/option: the tap's goal state holds, a no-op is correct
       throw new NoEffect(`SILENT_NO_OP: tapping ${describeTarget(t)} changed nothing (pointer tap and direct activation)`);
     });
   }
@@ -363,6 +367,7 @@ export class Driver {
       },
       tapRect: act(async ([x, y, w, h]: [number, number, number, number]) => page.mouse.click(x + w / 2, y + h / 2)),
       tapNode: act((n: Node) => tapAt(page, n)),
+      holdNode: act((n: Node, ms: number) => tapAt(page, n, ms)),
       activate: act(async (x: Target, i = 0) => {
         await locate(page, x).nth(i).evaluate((e) => (e as HTMLElement).click());
       }),

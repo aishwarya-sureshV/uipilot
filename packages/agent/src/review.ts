@@ -42,12 +42,46 @@ function claims(s: Step): string[] {
 
 const found = (lit: string, corpus: string) => {
   const re = asRegex(lit);
-  if (re) return re.test(corpus) || corpus.split('\n').some((l) => re.test(l.trim()));
+  // ^/$ anchor the rendered text, not a source line: `message: \`Unfrozen: ${x}\`` grounds /^Unfrozen: .+$/.
+  const loose = re && new RegExp(re.source.replace(/^\^/, '').replace(/(?<!\\)\$$/, ''), re.flags);
+  if (re && loose) {
+    if (re.test(corpus) || corpus.split('\n').some((l) => re.test(l.trim())) || loose.test(corpus)) return true;
+    const skel = skeleton(re.source); // /^Page 1 of \d+ · \d+ total$/ → "Page 1 of 0 · 0 total", then template-matched like plain text
+    return !!skel && templateHit(skel, corpus);
+  }
   // Source strings are often built ("Page ${p} of ${n}"): also accept a match of the literal's longest non-numeric run.
   if (corpus.includes(lit)) return true;
   const core = lit.split(/\d+/).sort((a, b) => b.length - a.length)[0]?.trim();
-  return !!core && core.length >= 6 && corpus.includes(core);
+  if (!!core && core.length >= 6 && corpus.includes(core)) return true;
+  return templateHit(lit, corpus);
 };
+
+/** A regex claim as plain text with number holes ("0"), or undefined if it uses syntax beyond wildcards and anchors. */
+function skeleton(src: string): string | undefined {
+  const t = src.replace(/^\^/, '').replace(/(?<!\\)\$$/, '').replace(/\\d[+*]?|\\w\+|\.[+*]|(?:\[\^?[^\]]*\][+*?]?)+/g, '0').replace(/\\([^\w])/g, '$1');
+  return /[\\[\](){}*+?|^$]/.test(t) ? undefined : t;
+}
+
+/**
+ * Source strings are templates: "Page 1 of 2 · 40 total" vs 'Page ${page + 1} of $pages · $total total', and
+ * "Freeze Credit Wallet" vs 'Freeze ${side == 'CREDIT' ? 'Credit' : 'Debit'} Wallet'. Every number, or one run of words, may be a hole.
+ */
+function templateHit(lit: string, corpus: string) {
+  const plain = lit.replace(/^\/\^?|\$?\/[a-z]*$/g, ''); // an anchored regex literal with no other syntax is plain text
+  if (/[\\[\](){}*+?|]/.test(plain)) return false;
+  const hole = String.raw`(?:\d+|\$\{[^}\n]*\}|\$\w+|%[sd]|\{\w*\})`;
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const tokens = plain.split(/(\s+)/);
+  const words = tokens.map((t, i) => [t, i] as const).filter(([t]) => /\S/.test(t));
+  // One hole may cover a run of words ("${label} is mandatory" vs "Field Value is mandatory"), keeping 2+ static words.
+  const runs: [number, number][] = [[-1, -1]];
+  const alpha = (k: number) => /^[A-Za-z][\w'-]*$/.test(words[k][0]); // words and ids (TXN001) may be holes; bare numbers and punctuation never
+  for (let a = 0; a < words.length; a++) for (let b = a; b < words.length && alpha(b); b++) if (alpha(a) && words.length - (b - a + 1) >= 2) runs.push([words[a][1], words[b][1]]);
+  return runs.some(([from, to]) => {
+    const src = tokens.map((t, i) => (i === from ? hole : i > from && i <= to ? '' : t.split(/\d+/).map(esc).join(hole))).join('');
+    return src.includes(hole) && new RegExp(src).test(corpus);
+  });
+}
 
 const COVERAGE = ['empty state', 'validation error from the server', 'create via UI + success', 'listed after create', 'related screens show it', 'pagination', 'filtering narrows the list', 'update', 'state change (enable/disable/toggle)', 'cleanup'];
 
@@ -73,7 +107,9 @@ export async function review(o: {
     for (const lit of claims(s)) {
       if (templated(lit)) continue;
       const inSource = found(lit, o.corpus);
-      const seen = found(lit, o.observed);
+      // The gate runs on a GREEN journey: an assertion or a named tap that passed matched the live app, so its literal was seen live.
+      // (A chosen option stays checked against the evidence: the driver's select may settle for a near match.)
+      const seen = ['see', 'text', 'page', 'tap'].includes(s.do) || found(lit, o.observed);
       // Changed by a heal/re-plan and only matching what the app shows now: maybe a bug made "expected".
       if (!planned.has(lit) && !inSource && seen && (s.do === 'see' || s.do === 'text')) issues.push({ kind: 'masked', step: i, detail: `"${lit}" was not in the first plan and is not in the source; it only matches what the app shows. If the source says something else, this hides a product bug.` });
       else if (!inSource && !seen) issues.push({ kind: 'ungrounded', step: i, detail: `"${lit}" appears nowhere in the source, the live screens or the API data: invented` });

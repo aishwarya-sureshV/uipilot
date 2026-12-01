@@ -25,6 +25,7 @@ const steps: Step[] = [
   { do: 'api', call: 'POST /config/create', repeat: 11, as: 'seeded', body: { name: '${ns}-API-${i}', transactionTypes: ['REFUND_CREDIT'] } },
   { do: 'api', call: 'GET /config/list', query: { field: 'name', value: '${ns}' }, as: 'mine' },
   { do: 'api', call: 'POST /config/revoke', each: 'mine.items', body: { id: '${it.id}' } },
+  { do: 'tap', target: { role: 'button', name: '/^Hold to Confirm/' }, holdMs: 2000 },
 ];
 
 for (const s of steps) {
@@ -38,4 +39,5 @@ test('sentences read like Gherkin', () => {
   assert.equal(toGherkin(steps[8]).text, 'I search "1001" and choose "GIFT-1001-1" in the button "/^Link Name:/"');
   assert.equal(toGherkin(steps[11]).keyword, 'Then');
   assert.match(toGherkin(steps[10]).text, /^I search "refund" and tick "REFUND_CREDIT"/);
+  assert.equal(toGherkin(steps.at(-1)!).text, 'I press and hold the button "/^Hold to Confirm/" for 2000 ms');
 });

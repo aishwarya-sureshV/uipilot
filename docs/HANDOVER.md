@@ -74,3 +74,15 @@ Token peaks: input 30.6k (slice), **output up to 40k (replan) — over the targe
 - Coverage floor counts assertions; empty ones are caught only by the review gate (new, not yet exercised in a full run).
 - `catalog.dart` outranks `txn.dart` in grep link-following (irrelevant with LLM discovery).
 - Vision fallback with Haiku is weak on captchas (4/4 misreads at low; Haiku 5.5 returned empty).
+
+## Nightly run 2026-12-02 (stopped at 05:50: Claude session limit, resets 06:40 IST)
+Tool fixes, all "tool bug", each with tests (driver-utils 16/16, agent 43/43, bench green):
+- driver: Flutter web marks a selected segment/tab with `aria-current`. Nodes now carry `selected`, the fingerprint reads aria-current/pressed, and a tap on an already-selected item counts as done. This caused run 1's false "APP BUG (confirmed)" on the Credit filter.
+- driver: outline/fingerprint read labels written as text content (newer Flutter), not only aria-label.
+- `run` replays a journey against its `basedOn` slice.
+- review gate grounding: passed see/text/page/tap count as seen live; template-aware source match (numbers, one run of words/ids, regex skeletons, anchors). False masked/ungrounded flags blocked runs 2, 3, 4 and 7.
+- `tap.holdMs` (press-and-hold) across DSL/exec/driver/Gherkin ("I press and hold … for N ms") and FixKit `holdNode`. Verified live on the wallet freeze dialog.
+- `${a.items[0].x}` bracket paths render; any unparsed `${…}` now fails loudly instead of being typed into the app.
+View Transaction: 7 from-zero runs. Runs 3, 5 and 7 reached journey GREEN; none passed the review gate before stopping. Logs: scratchpad runs/.
+Invoice Ninja: lane `lanes/invoice-ninja` (env.sh = from-zero server reset + Flutter UI + company name; two-step login). The served UI is the new Flutter app `~/Documents/ninja/app` @ v5.1.35, not admin-portal. Run 1 indexed 4760 files in 646 calls (~37 min), then died on the LLM session limit during slicing.
+Open: (1) TOOL BUG: runMany indexes once per feature in parallel (3×646 calls); memoise buildIndex per cacheDir. (2) driver: `see {text}` should match accessible names (row/pager text lives in group labels); virtualised-table scroll to an off-screen row. (3) the LLM adapter should wait out a session limit instead of crashing the run. Then: rerun Ninja and View Transaction from zero.

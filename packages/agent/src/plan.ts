@@ -10,6 +10,7 @@ import type { Slice } from './slice.ts';
 const LANGUAGE = `JOURNEY LANGUAGE (JSON). A journey is {"feature":"","title":"","steps":[...],"cleanup":[...]}. Each step is one of:
 {"do":"open","screen":"<screen id from the slice>"}            walk there in-app from the home screen (only list/form screens, never dialogs)
 {"do":"tap","target":T}                                       tap a button/row/checkbox/tile
+{"do":"tap","target":T,"holdMs":2000}                         press and HOLD (a hold-to-confirm or long-press control; hold a little longer than the app asks)
 {"do":"fill","target":T,"value":"..."}                         type into a text field
 {"do":"select","target":T,"option":"...","search":"..."}       open a dropdown/picker and choose one; "search" only for searchable pickers
 {"do":"select","target":T,"options":["A","B"],"search":"..."}  multi-select picker: ticks each, leaves it OPEN; next step taps its confirm button (e.g. "Done")

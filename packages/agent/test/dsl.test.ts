@@ -31,6 +31,8 @@ test('regex targets are tested against snapshot NAMES (quoted YAML), unseen labe
 test('render keeps types for lone variables and stringifies inside text', () => {
   assert.deepEqual(render({ id: '${it.id}', n: '${ns}-${i}', list: '${xs}' }, { it: { id: 7 }, ns: 'qa1', i: 3, xs: [1, 2] }), { id: 7, n: 'qa1-3', list: [1, 2] });
   assert.throws(() => render('${nope}-x', {}), /unknown variable/);
+  assert.equal(render('${t.items[0].rrn}', { t: { items: [{ rrn: 'R1' }] } }), 'R1'); // bracket index = dot index
+  assert.throws(() => render('x-${t.items[-1]}', { t: {} }), /unsupported variable syntax/); // never typed literally
 });
 test('JSON regex strings become RegExp targets', () => assert.deepEqual(toTarget({ role: 'button', name: '/^A/i' }), { role: 'button', name: /^A/i, nth: undefined }));
 test('an undefined variable fails loudly and lists what exists', () => {

@@ -62,17 +62,23 @@ export function render(v: unknown, scope: Record<string, unknown>): unknown {
     return new Error(`unknown variable \${${p}}: ${parts.slice(0, i).join('.') || 'scope'} has [${has}], no "${parts[i]}"`);
   };
   if (typeof v === 'string') {
-    const whole = /^\$\{([\w.]+)\}$/.exec(v);
+    // a.items[0].id and a.items.0.id are the same path (planners write both)
+    const norm = (p: string) => p.replace(/\[(\d+)\]/g, '.$1');
+    const whole = /^\$\{([\w.[\]]+)\}$/.exec(v);
     if (whole) {
-      const x = get(whole[1]);
-      if (x === undefined) throw missing(whole[1]);
+      const x = get(norm(whole[1]));
+      if (x === undefined) throw missing(norm(whole[1]));
       return x;
     }
-    return v.replace(/\$\{([\w.]+)\}/g, (_m, p) => {
-      const x = get(p);
-      if (x === undefined) throw missing(p);
+    const out = v.replace(/\$\{([\w.[\]]+)\}/g, (_m, p) => {
+      const x = get(norm(p));
+      if (x === undefined) throw missing(norm(p));
       return String(x);
     });
+    // Anything left looking like a placeholder would be typed literally into the app: fail loudly instead.
+    const odd = /\$\{[^}]*\}/.exec(out);
+    if (odd) throw new Error(`unsupported variable syntax ${odd[0]}: use \${name.path.0.field}`);
+    return out;
   }
   if (Array.isArray(v)) return v.map((x) => render(x, scope));
   if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, render(x, scope)]));
@@ -142,7 +148,7 @@ export async function runStep(s: Step, ctx: ExecCtx, sniff: TokenSniffer, vars: 
       return;
     }
     case 'tap':
-      return void (await d.tap(tgt(s.target, vars)));
+      return void (await d.tap(tgt(s.target, vars), { holdMs: s.holdMs }));
     case 'see':
       return void (await d.see(tgt(s.target, vars)));
     case 'fill':

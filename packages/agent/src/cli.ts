@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // omniqa-agent slice "<feature>" --lane lanes/<app> [--probe] [--fresh]
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { Driver } from '@omniqa/driver-utils';
@@ -9,7 +9,7 @@ import { buildId, probe } from './probe.ts';
 import { lint, type Journey } from './dsl.ts';
 import { execute, TokenSniffer } from './exec.ts';
 import { runAgent, runMany } from './agent.ts';
-import { buildSlice } from './slice.ts';
+import { buildSlice, type Slice } from './slice.ts';
 
 export type LaneConfig = {
   sources: string[]; // frontend + services roots, relative to the lane
@@ -63,7 +63,10 @@ const llm = new Llm(cfg.llm, join(state, 'llm.ndjson'));
 const roots = cfg.sources.map((s) => (isAbsolute(s) ? s : resolve(lane, s)));
 
 const t0 = Date.now();
-const { slice, cached, path } = await buildSlice(feature, roots, llm, state, { fresh: values.fresh });
+// A journey is replayed against the slice it was planned on (LLM discovery is not deterministic, so a fresh build may name screens differently).
+const based = (journey as { basedOn?: string } | undefined)?.basedOn;
+const basedPath = based ? join(state, 'slices', based) : '';
+const { slice, cached, path } = basedPath && existsSync(basedPath) ? { slice: JSON.parse(readFileSync(basedPath, 'utf8')) as Slice, cached: true, path: basedPath } : await buildSlice(feature, roots, llm, state, { fresh: values.fresh });
 console.log(`slice ${cached ? '(cached)' : ''} ${Date.now() - t0}ms → ${path}`);
 if (journey) console.log(`journey "${journey.title}": ${journey.steps.length} steps + ${journey.cleanup?.length ?? 0} cleanup`);
 for (const c of llm.calls) console.log(`  llm ${c.purpose}: ${c.ms}ms, in ${c.inTokens ?? '?'} / out ${c.outTokens ?? '?'} tokens`);

@@ -27,3 +27,46 @@ test('the gate fails on invented and bent expectations even if the LLM reviewer 
   const vac = { feature: 'X', title: 't', steps: [{ do: 'gone', target: { text: '${ns} Limit' } }] } as never;
   assert.equal((await review({ llm, journey: vac, firstPlan, slice, corpus, observed: '', evidence: ev })).issues[0].kind, 'vacuous');
 });
+
+test('grounding: a number in an asserted text may be an interpolation in the source', async () => {
+  const { groundedLesson } = await import('../src/review.ts');
+  const src = "Text('Page ${page + 1} of $pages · $total total'),";
+  assert.equal(groundedLesson('see "Page 1 of 2 · 40 total"', src, ''), true);
+  assert.equal(groundedLesson('see "Page 1 of 2 · 40 rows"', src, ''), false);
+});
+
+test('grounding: one word of an asserted text may be an interpolation in the source', async () => {
+  const { groundedLesson } = await import('../src/review.ts');
+  const src = "RowAct('Freeze ${side == 'CREDIT' ? 'Credit' : 'Debit'} Wallet', () => x)";
+  assert.equal(groundedLesson('tap "Freeze Credit Wallet"', src, ''), true);
+  assert.equal(groundedLesson('tap "Freeze Credit Account"', src, ''), false);
+});
+
+test('grounding: an anchored regex is grounded by the same text inside a source string', async () => {
+  const { groundedLesson } = await import('../src/review.ts');
+  const src = "return { message: `Unfrozen: ${frozen.map((l) => l.linkName).join(', ')}` };";
+  assert.equal(groundedLesson('see "/^Unfrozen: .+$/"', src, ''), true);
+  assert.equal(groundedLesson('see "/^Refrozen: .+$/"', src, ''), false);
+});
+
+test('grounding: a regex claim with wildcards is template-matched against the source', async () => {
+  const { groundedLesson } = await import('../src/review.ts');
+  const src = "Text('Page ${page + 1} of $pages · $total total'), RowAct('Freeze ${side == 'CREDIT' ? 'Credit' : 'Debit'} Wallet', f)";
+  for (const ok of ['/^Page 1 of \\d+ · \\d+ total$/', '/40 total$/', '/^Freeze Credit Wallet/']) assert.equal(groundedLesson(`see "${ok}"`, src, ''), true, ok);
+  assert.equal(groundedLesson('see "/^Thaw Credit Purse/"', src, ''), false);
+});
+
+test('grounding: a multi-word label may fill one interpolation', async () => {
+  const { groundedLesson } = await import('../src/review.ts');
+  const src = 'const need = (b, fields) => { if (blank(v)) bad(`${label} is mandatory`); };';
+  assert.equal(groundedLesson('see "Retrieval Reference Number is mandatory"', src, ''), true);
+  assert.equal(groundedLesson('see "Retrieval Reference Number is optional"', src, ''), false);
+});
+
+test('grounding: ids and character classes fill interpolations too', async () => {
+  const { groundedLesson } = await import('../src/review.ts');
+  const src = "confirmThen('Unfreeze wallets on ${r['id']}', f); Text('Page ${page + 1} of $pages · $total total')";
+  assert.equal(groundedLesson('see "/^Unfreeze wallets on TXN001/"', src, ''), true);
+  assert.equal(groundedLesson('see "/^Page 1 of 1 · [1-9][0-9]* total$/"', src, ''), true);
+  assert.equal(groundedLesson('see "/^Refreeze wallets on TXN001/"', src, ''), false);
+});
