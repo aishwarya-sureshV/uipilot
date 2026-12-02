@@ -33,8 +33,21 @@ const pLimit = (n: number) => {
   };
 };
 
-/** Cards for every source file, from cache where the file is unchanged. */
-export async function buildIndex(llm: Llm, roots: string[], cacheDir: string, o: { charsPerCall?: number; concurrency?: number; log?: (l: string) => void } = {}): Promise<Card[]> {
+const building = new Map<string, Promise<Card[]>>();
+/** Cards for every source file, from cache where the file is unchanged. One build per cacheDir+roots
+ *  in this process: parallel features (runMany) share it instead of each indexing the whole tree. */
+export function buildIndex(llm: Llm, roots: string[], cacheDir: string, o: { charsPerCall?: number; concurrency?: number; log?: (l: string) => void } = {}): Promise<Card[]> {
+  const key = JSON.stringify([cacheDir, roots]);
+  let p = building.get(key);
+  if (!p) {
+    p = buildIndexNow(llm, roots, cacheDir, o);
+    building.set(key, p);
+    p.catch(() => building.delete(key)); // a failed build may be retried
+  }
+  return p;
+}
+
+async function buildIndexNow(llm: Llm, roots: string[], cacheDir: string, o: { charsPerCall?: number; concurrency?: number; log?: (l: string) => void }): Promise<Card[]> {
   const dir = join(cacheDir, 'index');
   mkdirSync(dir, { recursive: true });
   const files = roots.flatMap((root) => [...walk(root)].filter((f) => CODE.test(f) && !/package-lock|\.lock$|\.g\.dart$|\.freezed\.dart$/.test(f)).map((f) => ({ f, rel: relative(root, f), root })));
@@ -85,6 +98,10 @@ Reply with ONLY {"files":[{"file":"<path as given>","why":"short"}],"interpretat
 
 const line = (c: Card) => `${c.file} | ${c.kind} | ${c.summary} | features: ${c.features.join(', ')} | routes: ${c.routes.join(', ')} | calls: ${c.calls.join(', ')} | serves: ${c.serves.join(', ')} | labels: ${c.labels.slice(0, 8).join(', ')}`;
 
+// One pool for every feature's search shards: runMany's parallel features would otherwise start
+// ~100 CLI processes at once, and every one of them times out.
+const searchSlots = pLimit(8);
+
 /** LLM picks the feature's files from the cards (sharded under the input cap, merged by a final call). */
 export async function searchIndex(llm: Llm, cards: Card[], feature: string, o: { charsPerCall?: number } = {}): Promise<{ files: { file: string; why: string }[]; interpretation?: string }> {
   const per = o.charsPerCall ?? 80_000;
@@ -99,7 +116,7 @@ export async function searchIndex(llm: Llm, cards: Card[], feature: string, o: {
     shards.at(-1)!.push(l);
     size += l.length;
   }
-  const ask = (lines: string[], note = '') => llm.json<{ files: { file: string; why: string }[]; interpretation?: string }>('search', SEARCH_SYSTEM, `Feature the user asked to test: "${feature}"${note}\n\nINDEX CARDS:\n${lines.join('\n')}`);
+  const ask = (lines: string[], note = '') => searchSlots(() => llm.json<{ files: { file: string; why: string }[]; interpretation?: string }>('search', SEARCH_SYSTEM, `Feature the user asked to test: "${feature}"${note}\n\nINDEX CARDS:\n${lines.join('\n')}`));
   if (shards.length === 1) return ask(shards[0]);
   const picks = await Promise.all(shards.map((s, i) => ask(s, `\n(Shard ${i + 1} of ${shards.length}: pick from THESE cards only; other shards are searched separately.)`)));
   const chosen = new Set(picks.flatMap((p) => p.files.map((f) => f.file)));

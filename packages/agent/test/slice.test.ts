@@ -31,3 +31,48 @@ test('batch union keeps every validation and field, and dedupes screens by route
   assert.deepEqual(m.endpoints[0].validations, ['A is mandatory']);
   assert.deepEqual(m.endpoints[0].body.map((f: any) => f.name), ['a', 'b']);
 });
+
+test('session-limit message gives a wait until the reset time; other errors give none', async () => {
+  const { limitWaitMs } = await import('../src/llm.ts');
+  const now = new Date(2026, 11, 2, 5, 50);
+  assert.equal(limitWaitMs("llm: You've hit your session limit · resets 6:40am", now), 51 * 60_000);
+  assert.equal(limitWaitMs("You've hit your session limit · resets 5:10am (Asia/Calcutta)", now), (23 * 60 + 21) * 60_000);
+  assert.equal(limitWaitMs('llm: claude exited 1: boom', now), undefined);
+});
+
+test('buildIndex runs once per cacheDir when features index in parallel', async () => {
+  const { buildIndex } = await import('../src/index.ts');
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const root = mkdtempSync(join(tmpdir(), 'idx-'));
+  writeFileSync(join(root, 'a.ts'), 'export const a = 1;');
+  let calls = 0;
+  const llm = { json: async () => (calls++, await new Promise((r) => setTimeout(r, 20)), { cards: [{ file: 'a.ts', kind: 'other', summary: 's', features: [], routes: [], calls: [], serves: [], labels: [] }] }) } as any;
+  const cache = join(root, '.cache');
+  const [x, y, z] = await Promise.all([buildIndex(llm, [root], cache), buildIndex(llm, [root], cache), buildIndex(llm, [root], cache)]);
+  assert.equal(calls, 1);
+  assert.equal(x, y); assert.equal(y, z);
+});
+
+test('a timed-out call is retried once at one effort level lower', async () => {
+  const { Llm } = await import('../src/llm.ts');
+  // fake harness: sleeps at effort high, answers at medium
+  const llm = new Llm({ provider: 'claude-cli', model: 'm', effort: 'high', cli: 'sh', timeoutMs: 500, args: (o) => ['-c', o.effort === 'high' ? 'sleep 5' : `echo '{"result":"ok"}'`] });
+  assert.equal(await llm.complete('x', 's', 'u'), 'ok');
+  assert.deepEqual(llm.calls.map((c) => c.ok), [false, true]);
+});
+
+test('agent source paths resolve whether absolute, root-relative or repo-relative; invented ones drop', async () => {
+  const { sourceRel } = await import('../src/slice.ts');
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const repo = mkdtempSync(join(tmpdir(), 'src-'));
+  const root = join(repo, 'app', 'lib');
+  mkdirSync(join(root, 'ui'), { recursive: true });
+  writeFileSync(join(root, 'ui', 'a.dart'), '');
+  for (const f of [join(root, 'ui/a.dart'), 'ui/a.dart', 'lib/ui/a.dart', 'app/lib/ui/a.dart', './ui/a.dart']) assert.equal(sourceRel([root], f), 'ui/a.dart', f);
+  assert.equal(sourceRel([root], 'ui/nope.dart'), undefined);
+  assert.equal(sourceRel([root], '../../etc/passwd'), undefined);
+});

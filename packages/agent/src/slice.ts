@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { batches, excerpts, find, findFeature, type Hit } from './find.ts';
 import { resolveFeature, vocabulary, type Interpretation } from './discover.ts';
 import { asHits, buildIndex, searchIndex } from './index.ts';
@@ -71,11 +71,12 @@ Reply with ONLY a DELTA, not the whole slice: {"screens":[...],"endpoints":[...]
 - "notes": only NEW notes.
 Empty arrays when nothing changes.`;
 
-export async function buildSlice(feature: string, roots: string[], llm: Llm, cacheDir: string, opts: { fresh?: boolean; budget?: number; discovery?: 'llm' | 'grep'; log?: (l: string) => void } = {}): Promise<{ slice: Slice; cached: boolean; path: string; batches: number }> {
+export async function buildSlice(feature: string, roots: string[], llm: Llm, cacheDir: string, opts: { fresh?: boolean; budget?: number; discovery?: 'agent' | 'llm' | 'grep'; log?: (l: string) => void } = {}): Promise<{ slice: Slice; cached: boolean; path: string; batches: number }> {
   // Discovery: the LLM searches the code through its index (default), or plain grep + link following.
+  if ((opts.discovery ?? 'agent') === 'agent') return agentSlice(feature, roots, llm, cacheDir, opts);
   let llmPick: { files: { file: string; why: string }[]; interpretation?: string } | undefined;
   let hits: Hit[];
-  if ((opts.discovery ?? 'llm') === 'llm') {
+  if (opts.discovery === 'llm') {
     const cards = await buildIndex(llm, roots, cacheDir, { log: opts.log });
     llmPick = await searchIndex(llm, cards, feature);
     hits = asHits(roots, llmPick.files.map((f) => f.file));
@@ -125,6 +126,44 @@ export async function buildSlice(feature: string, roots: string[], llm: Llm, cac
   mkdirSync(join(cacheDir, 'slices'), { recursive: true });
   writeFileSync(path, JSON.stringify(slice, null, 2));
   return { slice, cached: false, path, batches: parts.length };
+}
+
+const AGENT = `You are mapping ONE feature of an app for a tester, the way a developer would: search the source with Grep/Glob, Read the files that matter, follow imports, routes and API calls to the backend handlers and their validation. Do NOT read the whole tree; stop once you can fill the JSON accurately (typically 10-40 files).
+Cover: the feature's screens and form modes, how a user reaches them from the start screen, every endpoint they call with body fields and validation messages, and OTHER screens that show or change the same data (add those with a "related" field).
+Also return "sources": the ABSOLUTE path of every file this answer relies on.
+
+`;
+
+/** A path the agent named (absolute, root-relative, or relative to a root's parent dirs) → root-relative, if it exists. */
+export function sourceRel(roots: string[], f: string): string | undefined {
+  for (const r of roots) {
+    for (const base of [r, resolve(r, '..'), resolve(r, '../..'), resolve(r, '../../..')]) {
+      const abs = resolve(base, f.replace(/^\.\//, ''));
+      if (abs.startsWith(r + '/') && existsSync(abs)) return relative(r, abs);
+    }
+  }
+  return undefined;
+}
+
+/** Discovery as an agent: one read-only Claude session greps and reads what it needs, then answers with the slice. */
+async function agentSlice(feature: string, roots: string[], llm: Llm, cacheDir: string, opts: { fresh?: boolean; log?: (l: string) => void }): Promise<{ slice: Slice; cached: boolean; path: string; batches: number }> {
+  const key = createHash('sha256').update([VERSION, 'agent', feature, JSON.stringify(llm.id), ...roots].join('\0')).digest('hex').slice(0, 12);
+  const path = join(cacheDir, 'slices', `${slug(feature)}-${key}.json`);
+  if (!opts.fresh && existsSync(path)) return { slice: JSON.parse(readFileSync(path, 'utf8')), cached: true, path, batches: 1 };
+  const t0 = Date.now();
+  type Draft = Slice & { needMore?: string[]; sources?: string[] };
+  const d = await llm.agentJson<Draft>('slice:agent', AGENT + SYSTEM, `Feature: "${feature}"\n\nSource roots (search only inside these):\n${roots.map((r) => `- ${r}`).join('\n')}`, roots);
+  // Paths the agent names → root-relative, kept only if the file exists (no invented sources).
+  const sources = [...new Set((d.sources ?? []).flatMap((f) => sourceRel(roots, f) ?? []))];
+  if (d.sources?.length && !sources.length) opts.log?.(`slice: none of the agent's ${d.sources.length} source path(s) resolved under the roots, e.g. ${d.sources[0]}`);
+  if (!d.screens?.length && !d.endpoints?.length) throw new Error(`slice: the discovery agent found nothing for "${feature}" in ${roots.join(', ')}`);
+  const { needMore: _n, sources: _s, ...rest } = d;
+  const home = String(rest.home ?? 'Home').split(/\s*[(.;,]/)[0].replace(/^["']|["']$/g, '').trim() || 'Home';
+  const slice: Slice = { ...rest, screens: rest.screens ?? [], endpoints: rest.endpoints ?? [], notes: rest.notes ?? [], home, feature, sources };
+  mkdirSync(join(cacheDir, 'slices'), { recursive: true });
+  writeFileSync(path, JSON.stringify(slice, null, 2));
+  opts.log?.(`slice: discovery agent read ${sources.length} file(s) for "${feature}" in ${Math.round((Date.now() - t0) / 1000)}s`);
+  return { slice, cached: false, path, batches: 1 };
 }
 
 /**

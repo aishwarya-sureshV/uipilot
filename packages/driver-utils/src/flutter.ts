@@ -48,7 +48,10 @@ export function locate(page: Page, t: Target): Locator {
   if ('label' in t) return page.getByLabel(t.label, { exact: true }).or(page.getByRole('textbox', { name: t.label, exact: true }));
   if ('text' in t) {
     const exact = typeof t.text === 'string';
-    return page.getByText(t.text, { exact }).or(page.getByLabel(t.text, { exact }));
+    // Table rows and pagers carry their text only in a group's combined label ("INV-0001 Acme $10.00 Draft"):
+    // a whole-word run inside an accessible name counts too.
+    const inName = typeof t.text === 'string' ? new RegExp(`(^|[^\\p{L}\\p{N}])${t.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'u') : t.text;
+    return page.getByText(t.text, { exact }).or(page.getByLabel(t.text, { exact })).or(page.getByLabel(inName));
   }
   return page.getByTestId(t.testId);
 }
@@ -195,7 +198,21 @@ export async function typeAt(page: Page, n: Node, value: string) {
 /** Wheel-scroll the content under the viewport centre (Flutter scrollables only build what's on screen). */
 export async function wheel(page: Page, dy = 400) {
   const v = page.viewportSize() ?? { width: 1280, height: 720 };
-  await page.mouse.move(v.width / 2, v.height * 0.6);
+  // Aim at the biggest scrollable on screen (a table off-centre would ignore a wheel at the viewport centre).
+  const at = await page
+    .evaluate(() => {
+      let best: number[] | undefined, area = 0;
+      for (const e of document.querySelectorAll('*')) {
+        const s = getComputedStyle(e);
+        if (!/(auto|scroll)/.test(s.overflowY) || e.scrollHeight <= e.clientHeight + 2) continue;
+        const r = e.getBoundingClientRect();
+        const w = Math.min(r.right, innerWidth) - Math.max(r.left, 0), h = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
+        if (w > 0 && h > 0 && w * h > area) (area = w * h), (best = [Math.max(r.left, 0) + w / 2, Math.max(r.top, 0) + h / 2]);
+      }
+      return best;
+    })
+    .catch(() => undefined);
+  await page.mouse.move(at?.[0] ?? v.width / 2, at?.[1] ?? v.height * 0.6);
   await page.mouse.wheel(0, dy);
 }
 

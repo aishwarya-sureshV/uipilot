@@ -573,8 +573,9 @@ const FIXES: Partial<Record<Signature, Fix>> = {
     }
   },
   VIRTUALISED: async (d, _s, loc) => {
-    for (let i = 0; i < 12 && (await nodes(loc(d.page))).filter((n) => n.inView).length === 0; i++) {
-      await wheel(d.page);
+    // Down first (the usual case), then back up past the start: the row may sit above the scroll position.
+    for (let i = 0; i < 36 && (await nodes(loc(d.page))).filter((n) => n.inView).length === 0; i++) {
+      await wheel(d.page, i < 12 ? 400 : -400);
       await d.page.waitForTimeout(250);
     }
   },

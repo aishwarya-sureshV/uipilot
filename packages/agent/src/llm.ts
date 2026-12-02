@@ -47,19 +47,47 @@ export class Llm {
     try {
       const c = this.cfg;
       const effort = c.provider === 'claude-cli' ? (c.effortFor?.[purpose.split(':')[0]] ?? c.effort ?? 'high') : undefined;
-      let r = c.provider === 'claude-cli' ? await cli({ ...c, effort }, system, user) : await openai(c, system, user);
+      const call = (cfg: typeof c, u: string) => (cfg.provider === 'claude-cli' ? waitOutLimit(() => cli(cfg, system, u)) : openai(cfg, system, u));
+      const lower = { max: 'xhigh', xhigh: 'high', high: 'medium', medium: 'low', low: 'low' }[effort ?? 'high'] ?? 'medium';
+      // A timed-out call (long reasoning over a big prompt) gets one more go, one effort level lower.
+      let r = await call(c.provider === 'claude-cli' ? { ...c, effort } : c, user).catch((e: Error) => {
+        if (!/timed out|TimeoutError|aborted due to timeout/.test(e.message + e.name)) throw e;
+        this.note({ purpose, ms: Date.now() - t0, ok: false });
+        return call(c.provider === 'claude-cli' ? { ...c, effort: lower } : c, user);
+      });
       // Output cap hit (reasoning counts toward it on some models): ask again, compact, one level lower.
       if (r.truncated) {
         this.note({ purpose, ms: Date.now() - t0, inTokens: r.inTokens, outTokens: r.outTokens, ok: false, truncated: true });
-        const lower = { max: 'xhigh', xhigh: 'high', high: 'medium', medium: 'low', low: 'low' }[effort ?? 'high'] ?? 'medium';
         const again = `${user}\n\nYour previous answer hit the output limit and was cut off. Answer again, COMPACT: no commentary, only the required JSON.`;
-        r = c.provider === 'claude-cli' ? await cli({ ...c, effort: lower }, system, again) : await openai(c, system, again);
+        r = await call(c.provider === 'claude-cli' ? { ...c, effort: lower } : c, again);
       }
       this.note({ purpose, ms: Date.now() - t0, inTokens: r.inTokens, outTokens: r.outTokens, ok: true });
       return r.text;
     } catch (e) {
       this.note({ purpose, ms: Date.now() - t0, ok: false });
       throw e;
+    }
+  }
+
+  /** An agentic read-only session over source dirs (Read/Grep/Glob, like a person asking Claude Code): JSON out. */
+  async agentJson<T>(purpose: string, system: string, user: string, dirs: string[], timeoutMs = 30 * 60_000): Promise<T> {
+    const c = this.cfg;
+    if (c.provider !== 'claude-cli') throw new Error('llm: agentic discovery needs the claude-cli provider; use discovery "llm" or "grep"');
+    const t0 = Date.now();
+    const effort = c.effortFor?.[purpose.split(':')[0]] ?? c.effort ?? 'high';
+    const run = (u: string) => waitOutLimit(() => cli({ ...c, effort }, system, u, { tools: 'Read,Grep,Glob', dirs, timeoutMs }));
+    let r: Reply;
+    try {
+      r = await run(user);
+    } catch (e) {
+      this.note({ purpose, ms: Date.now() - t0, ok: false });
+      throw e;
+    }
+    this.note({ purpose, ms: Date.now() - t0, inTokens: r.inTokens, outTokens: r.outTokens, ok: true });
+    try {
+      return extractJson<T>(r.text);
+    } catch (e) {
+      return this.json<T>(`${purpose}:repair`, system, `Turn this answer into ONLY the JSON object (${(e as Error).message}):\n\n${r.text}`);
     }
   }
 
@@ -98,17 +126,47 @@ export function extractJson<T>(text: string): T {
   throw new Error('unterminated JSON object');
 }
 
+/** ms to wait for "You've hit your session limit · resets 6:40am"-style errors; undefined if not a limit. */
+export function limitWaitMs(msg: string, now = new Date()): number | undefined {
+  if (!/hit your (session|usage|weekly)? ?limit|usage limit reached/i.test(msg)) return undefined;
+  const m = /resets\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i.exec(msg);
+  if (!m) return 15 * 60_000; // limit with no readable reset time: try again in 15 min
+  let h = Number(m[1]) % 12;
+  if (m[3]?.toLowerCase() === 'pm' || (!m[3] && Number(m[1]) >= 12)) h += 12;
+  if (!m[3] && Number(m[1]) === 12) h = 12;
+  const t = new Date(now);
+  t.setHours(h, Number(m[2] ?? 0), 0, 0);
+  if (t.getTime() <= now.getTime()) t.setDate(t.getDate() + 1);
+  return t.getTime() - now.getTime() + 60_000; // a minute past reset
+}
+
+/** Session limit: sleep until it resets, then try again (no cap; an unattended run must not die on it). */
+async function waitOutLimit(f: () => Promise<Reply>): Promise<Reply> {
+  for (;;) {
+    try {
+      return await f();
+    } catch (e) {
+      const ms = limitWaitMs((e as Error).message);
+      if (ms === undefined) throw e;
+      console.error(`llm: session limit; waiting ${Math.round(ms / 60_000)} min until reset (${new Date(Date.now() + ms).toLocaleTimeString()})`);
+      await new Promise((r) => setTimeout(r, ms));
+    }
+  }
+}
+
 type Reply = { text: string; inTokens?: number; outTokens?: number; truncated?: boolean };
 
-function cli(c: Extract<LlmConfig, { provider: 'claude-cli' }>, system: string, user: string): Promise<Reply> {
-  const cwd = tmpdir();
+type Tools = { tools: string; dirs: string[]; timeoutMs: number };
+function cli(c: Extract<LlmConfig, { provider: 'claude-cli' }>, system: string, user: string, t?: Tools): Promise<Reply> {
+  const cwd = t?.dirs[0] ?? tmpdir();
   if (c.promptVia === 'arg' && Buffer.byteLength(system + user) > 120_000) throw new Error(`llm: prompt is ${Math.round(Buffer.byteLength(system + user) / 1024)} KB, over the ~128 KB single-argument limit of Linux; use a stdin or endpoint provider for this harness`);
-  const args = c.args ? c.args({ model: c.model, effort: c.effort ?? 'high', system, prompt: user, cwd }) : ['-p', '--model', c.model, '--effort', c.effort ?? 'high', '--output-format', 'json', '--tools', '', '--no-session-persistence', '--setting-sources', '', '--system-prompt', system];
+  const args = c.args ? c.args({ model: c.model, effort: c.effort ?? 'high', system, prompt: user, cwd }) : ['-p', '--model', c.model, '--effort', c.effort ?? 'high', '--output-format', 'json', '--tools', t?.tools ?? '', ...(t ? ['--allowedTools', t.tools, ...t.dirs.slice(1).flatMap((d) => ['--add-dir', d])] : []), '--no-session-persistence', '--setting-sources', '', '--system-prompt', system];
+  if (t && c.args) throw new Error('llm: agentic discovery needs the default claude CLI flags (a custom args harness has no tool flags)');
   return new Promise((ok, fail) => {
     // cwd outside any project: the CLI must not pick up project context (CLAUDE.md, hooks).
     const child = spawn(c.cli ?? 'claude', args, { cwd, stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '', err = '';
-    const timer = setTimeout(() => child.kill('SIGKILL'), c.timeoutMs ?? 300_000);
+    const timer = setTimeout(() => child.kill('SIGKILL'), t?.timeoutMs ?? c.timeoutMs ?? 300_000);
     child.stdout.on('data', (d) => (out += d));
     child.stderr.on('data', (d) => (err += d));
     child.on('error', (e) => fail(new Error(`llm: could not run claude CLI: ${e.message}`)));

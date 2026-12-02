@@ -86,3 +86,16 @@ Tool fixes, all "tool bug", each with tests (driver-utils 16/16, agent 43/43, be
 View Transaction: 7 from-zero runs. Runs 3, 5 and 7 reached journey GREEN; none passed the review gate before stopping. Logs: scratchpad runs/.
 Invoice Ninja: lane `lanes/invoice-ninja` (env.sh = from-zero server reset + Flutter UI + company name; two-step login). The served UI is the new Flutter app `~/Documents/ninja/app` @ v5.1.35, not admin-portal. Run 1 indexed 4760 files in 646 calls (~37 min), then died on the LLM session limit during slicing.
 Open: (1) TOOL BUG: runMany indexes once per feature in parallel (3×646 calls); memoise buildIndex per cacheDir. (2) driver: `see {text}` should match accessible names (row/pager text lives in group labels); virtualised-table scroll to an off-screen row. (3) the LLM adapter should wait out a session limit instead of crashing the run. Then: rerun Ninja and View Transaction from zero.
+
+## Session 2026-12-02 (morning): discovery redesign
+Tool fixes, all "tool bug", with tests (agent 47/47, driver-utils 16/16, wallet bench green):
+- `buildIndex` memoised per cacheDir+roots (in-process promise): runMany's parallel features share one index build (verified live: one 646-call build, not 3×).
+- claude-cli adapter waits out "You've hit your session limit · resets HH:MMam" (`limitWaitMs`) and retries; no cap.
+- A timed-out LLM call is retried once, one effort level lower.
+- Search shards share one pool of 8 (run 2 started ~100 CLI processes at once; all timed out at 300s).
+- driver: `see {text}` also matches a whole-word run inside an accessible name (row/pager group labels); VIRTUALISED wheels over the biggest scrollable, down then up.
+- **Discovery redesign (default `discovery: 'agent'`)**: one read-only `claude` session per feature (Read/Grep/Glob over the source roots) returns the slice JSON, instead of index (646 calls, ~35 min) + search (~100 calls) + batch slice (100 calls, ~45 min, ~267s each from contention). Measured: Ninja Create Client 75–80s / 1 call, Create Invoice 86s, Enter Payment 103s, wallet View Transaction 88s. `llm`/`grep` discovery still selectable. Review grounding uses the whole source tree, so it is unaffected.
+- Agent source paths normalised (`sourceRel`: absolute, root-relative or repo-relative; non-existent dropped). Run 4's Create Invoice slice had 0 sources before this.
+- Probe failures are now logged per screen (`probe ✘ id: error`).
+Runs: Ninja 1 (timeout crash after index), 2 (search contention crash), 3 (stopped mid-journey for the redesign), 4 (agent discovery; stopped to fix sources + probe logging). Run 3's "blank email accepted" app-bug claim is FALSE: `StoreClientRequest.php:62` makes `contacts.*.email` nullable.
+Open: (1) run 4 probed 0/17 screens (run 3: 13/24); cause unknown until a run with the new probe logging (suspect sidebar glyph labels needing the learned PLACEHOLDER_GLYPH_NAME fix, wiped from zero). (2) Rerun Ninja ×3 and wallet View Transaction from zero; record timings and LLM calls.

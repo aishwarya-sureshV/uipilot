@@ -16,7 +16,7 @@ export type LaneConfig = {
   llm: LlmConfig;
   baseUrl: string;
   /** How the agent finds a feature's code: 'llm' (default: LLM-built index + LLM search) or 'grep'. */
-  discovery?: 'llm' | 'grep';
+  discovery?: 'agent' | 'llm' | 'grep';
   /** Cheap authenticated call that refreshes the session, e.g. "GET /session/isvalid". Called every 60s while a tab is held. */
   keepAlive?: string;
   /** A logged-in page (the lane owns auth). Needed for probing only. */

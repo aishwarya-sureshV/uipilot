@@ -92,6 +92,7 @@ export async function runAgent(feature: string, laneDir: string, log: (l: string
   }
   const snapshots = Object.fromEntries(probes.filter((p) => p.ok).map((p) => [p.id, p.aria!]));
   log(`probe: ${Object.keys(snapshots).length}/${probes.length} screens (${T.probe}ms)`);
+  for (const p of probes.filter((x) => !x.ok)) log(`  probe ✘ ${p.id}: ${p.error}`);
 
   const lessons = loadLessons(join(laneDir, 'lessons.json'));
   const journeyFile = join(laneDir, 'journeys', `${name}.agent.json`);
@@ -439,6 +440,7 @@ export async function runMany(features: string[], laneDir: string, log: (l: stri
       plans.set(i, plan(llm, slices[i].slice, snaps, lessons).then((x) => x.journey));
       plans.get(i)!.catch(() => {}); // awaited by its run; avoid an unhandled rejection meanwhile
       tag(`probed "${features[i]}" (${Object.keys(snaps).length}/${probes.length} screens); planning in parallel`);
+      for (const p of probes.filter((x) => !x.ok)) tag(`  probe ✘ ${p.id}: ${p.error}`);
     }
     for (const i of queues[w]) {
       tag(`── ${features[i]}`);
