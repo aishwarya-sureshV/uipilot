@@ -70,3 +70,26 @@ test('grounding: ids and character classes fill interpolations too', async () =>
   assert.equal(groundedLesson('see "/^Page 1 of 1 · [1-9][0-9]* total$/"', src, ''), true);
   assert.equal(groundedLesson('see "/^Refreeze wallets on TXN001/"', src, ''), false);
 });
+
+test('the grounding corpus includes the project translation files outside the code roots', async () => {
+  const { sourceCorpus } = await import('../src/review.ts');
+  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const app = mkdtempSync(join(tmpdir(), 'proj-'));
+  writeFileSync(join(app, 'pubspec.yaml'), 'name: x');
+  mkdirSync(join(app, 'lib'));
+  writeFileSync(join(app, 'lib', 'a.dart'), "t('no_clients_match')");
+  mkdirSync(join(app, 'assets', 'i18n'), { recursive: true });
+  writeFileSync(join(app, 'assets', 'i18n', 'en.json'), '{"no_clients_match":"No clients match these filters"}');
+  writeFileSync(join(app, 'assets', 'secret.json'), 'not a translation');
+  const c = sourceCorpus([join(app, 'lib')]);
+  assert.ok(c.includes('No clients match these filters'));
+  assert.ok(!c.includes('not a translation'));
+});
+
+test('only English or locale-neutral translation files ground literals', async () => {
+  const { englishOrNeutral } = await import('../src/review.ts');
+  for (const f of ['/a/lang/en/texts.php', '/a/assets/i18n/en_US.json', '/a/assets/i18n/_app_pending.json', '/a/res/values/strings.xml', '/a/l10n/app_en.arb']) assert.ok(englishOrNeutral(f), f);
+  for (const f of ['/a/lang/de/texts.php', '/a/assets/i18n/ru_RU.json', '/a/res/values-fr/strings.xml', '/a/lang/fr_CH/texts.php']) assert.ok(!englishOrNeutral(f), f);
+});

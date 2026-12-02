@@ -37,7 +37,20 @@ export async function openApp(account?: string) {
     await shot('3-in');
   };
   const loggedIn = async () => reused && !/#\/login/.test(page.url()) && new URL(page.url()).origin === origin;
+  // First login on a fresh account opens a welcome overlay (Normal/Compact, "Let's go") that hides the whole
+  // app from the semantics tree and is not a role=dialog. Onboarding, not a feature: close it like a person would once.
+  const pastWelcome = async () => {
+    const go = page.getByRole('button', { name: "Let's go", exact: true });
+    if (!(await go.waitFor({ timeout: 8_000 }).then(() => true, () => false))) return;
+    // Setup must never be fatal: the overlay animates in and can be gone again before the tap lands.
+    await d.tap("Let's go").catch(() => go.click({ timeout: 3_000 }).catch(() => {}));
+    await page.waitForTimeout(1_000);
+  };
   if (!(await loggedIn())) await doLogin();
-  const relogin = doLogin;
+  await pastWelcome();
+  const relogin = async () => {
+    await doLogin();
+    await pastWelcome();
+  };
   return { browser, page, ui, cfg, log, reused, relogin };
 }

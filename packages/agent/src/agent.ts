@@ -12,7 +12,7 @@ import { describeStep, lint, toTarget, type Journey } from './dsl.ts';
 import { emitFeature } from './emit.ts';
 import { execute, render, TokenSniffer, type RunResult } from './exec.ts';
 import { Llm } from './llm.ts';
-import { applyPatch, assertions, heal, loadLessons, plan, replan } from './plan.ts';
+import { applyPatch, assertions, heal, loadLessons, plan, replan, type Heal } from './plan.ts';
 import { buildId, probe } from './probe.ts';
 import { augment, buildSlice } from './slice.ts';
 
@@ -89,6 +89,15 @@ export async function runAgent(feature: string, laneDir: string, log: (l: string
       gaps = missing(slice, observed(probes));
     }
     log(`slice check after search: ${slice.endpoints.length} endpoints, ${gaps.length} observed call(s) still unexplained${gaps.length ? `: ${gaps.join(', ')}` : ''}`);
+    // Live traffic is ground truth: a call the app really makes is a usable endpoint (setup, lookup, cleanup)
+    // even when no source was read for it. Marked as observed, so nothing claims to know its validation.
+    if (gaps.length) {
+      slice.endpoints.push(...gaps.map((g) => {
+        const [method, ...path] = g.split(' ');
+        return { method, path: path.join(' '), purpose: 'observed in live traffic while reaching the feature screens (source not read: body and validation unknown)', body: [], validations: [], success: '', file: '(live traffic)' };
+      }));
+      writeFileSync(slicePath, JSON.stringify(slice, null, 2));
+    }
   }
   const snapshots = Object.fromEntries(probes.filter((p) => p.ok).map((p) => [p.id, p.aria!]));
   log(`probe: ${Object.keys(snapshots).length}/${probes.length} screens (${T.probe}ms)`);
@@ -122,15 +131,32 @@ export async function runAgent(feature: string, laneDir: string, log: (l: string
   report.journey = journeyFile;
   while (errors.length) {
     // The checker rejected the plan even after repair: plan again with the errors as history (no give-up).
+    log(`  checker rejected the plan: ${errors.map((e) => e.message).join('; ').slice(0, 300)}`);
     const fixed = await tick('replan', () => replan(llm, slice, snapshots, lessons.list, journey, 0, [`the checker rejected the plan: ${errors.map((e) => e.message).join('; ')}`]));
     journey = { ...fixed, basedOn: sliceKey };
     errors = lint(journey, slice, Object.values(snapshots)).filter((x) => x.level === 'error');
   }
 
+  // PRE-FLIGHT REVIEW: the gate's coverage half judged on the plan itself, before any browser time. A gap
+  // found here costs one re-plan (~1 min); found after a run it costs the whole run (runs 23/25: 19 findings
+  // at the first gate). One pass: the full gate still runs after GREEN.
+  const corpus = sourceCorpus(roots); // for the review gate's grounding checks
+  {
+    const pre = await tick('review', () => review({ llm, journey, firstPlan: journey, slice, corpus, observed: Object.values(snapshots).join('\n') }));
+    const gaps = pre.issues.filter((x) => x.kind === 'coverage');
+    log(`pre-flight review: ${gaps.length ? `${gaps.length} coverage gap(s): ${gaps.map((g) => g.detail).join('; ').slice(0, 200)}` : 'no coverage gaps'}`);
+    if (gaps.length) {
+      const fixed = { ...(await tick('replan', () => replan(llm, slice, snapshots, lessons.list, journey, 0, [`a review of the PLAN (before running it) found coverage gaps: ${gaps.map((g) => g.detail).join('; ')}. Reviewer asks: ${pre.fix ?? '-'}. Add steps for them and keep every other step.`]))), basedOn: sliceKey };
+      if (!lint(fixed, slice, Object.values(snapshots)).some((x) => x.level === 'error') && assertions(fixed) >= assertions(journey)) {
+        journey = fixed;
+        save();
+      } else log('  pre-flight re-plan rejected by the checker or the coverage floor; keeping the plan');
+    }
+  }
+
   // Coverage floor: the first plan's assertions. Nothing later (heal or re-plan) may go below it.
   const coverage = assertions(journey);
   const firstPlan = structuredClone(journey);
-  const corpus = sourceCorpus(roots); // for the review gate's grounding checks
   log(`coverage floor: ${coverage} assertions`);
   const sniff = new TokenSniffer(page);
   sniff.keepAlive(cfg.keepAlive);
@@ -269,6 +295,45 @@ export async function runAgent(feature: string, laneDir: string, log: (l: string
     r = await tick('execute', () => execute(journey, ctx, sniff, { from, vars }));
   };
 
+  /** Read-only source check of a product-bug claim (Grep/Read over the app's roots). Without an agentic
+   *  provider the claim stands as before ('app'). */
+  const verifyClaim = async (claim: string, evidence?: string): Promise<{ verdict: 'app' | 'test'; evidence: string }> => {
+    try {
+      const v = await llm.agentJson<{ verdict: 'app' | 'test'; evidence: string }>('verify', VERIFY_SYSTEM, `Feature under test: "${feature}"\nCLAIM (from a test run): ${claim}\nRUN EVIDENCE: ${evidence ?? '-'}\nWHAT THE TEST EXPECTED CAME FROM THIS SLICE (may be wrong): ${JSON.stringify({ notes: slice.notes, screens: slice.screens.map((x) => ({ id: x.id, purpose: x.purpose })) }).slice(0, 6_000)}\n\nSource roots:\n${roots.map((x) => `- ${x}`).join('\n')}`, roots, 15 * 60_000);
+      return v.verdict === 'test' ? v : { verdict: 'app', evidence: v.evidence ?? '' };
+    } catch (e) {
+      return { verdict: 'app', evidence: `source check unavailable (${(e as Error).message.slice(0, 120)})` };
+    }
+  };
+
+  /** Heal, then check the patch (coverage floor + checker). A rejected patch goes back to the healer once
+   *  with the reason, instead of a full re-plan: in 22 logged escalations, re-plans for a dropped assertion
+   *  never helped (they broke earlier steps). Returns the new journey, or why the healer could not. */
+  const healChecked = async (at: number, bundle: Record<string, unknown>, note?: string): Promise<{ h: Heal; next?: Journey; why?: string }> => {
+    let fb = note;
+    for (let round = 0; ; round++) {
+      const h = await tick('heal', () => heal(llm, slice, journey, at, bundle, fb, r.vars));
+      if (h.verdict !== 'test') return { h };
+      const key = h.patch ? JSON.stringify(h.patch) : '';
+      let why: string | undefined;
+      let next: Journey | undefined;
+      if (!h.patch || patches.has(key)) why = `healer ${h.patch ? 'repeated an earlier patch' : 'gave no patch'} at step ${at}`;
+      else {
+        next = applyPatch(journey, h.patch);
+        const bad = lint(next, slice, Object.values(snapshots)).filter((x) => x.level === 'error');
+        if (assertions(next) < coverage) why = `the patch drops coverage to ${assertions(next)} assertions; the journey must keep at least ${coverage}. If a check is impossible by design, REPLACE it with a real check of the same behaviour (e.g. the default value shown, or another required field's message), do not just delete it`;
+        else if (bad.length) why = `the patch was rejected by the checker: ${bad.map((b) => b.message).join('; ')}`;
+      }
+      if (!why) {
+        patches.add(key);
+        return { h, next };
+      }
+      if (round >= 1) return { h, why };
+      log(`  heal @${at} rejected (${why.slice(0, 120)}); back to the healer`);
+      fb = `${note ? note + '\n' : ''}Your previous answer for this step was rejected: ${why}.`;
+    }
+  };
+
   for (;;) {
     while (r.failedAt !== undefined) {
       keepLessons();
@@ -298,7 +363,7 @@ export async function runAgent(feature: string, laneDir: string, log: (l: string
         }
       }
       const note = notDriverReason ? `A driver specialist examined this and says it is NOT an engine problem: ${notDriverReason}. Decide "test" or "app"; "driver" is not allowed for this failure.` : undefined;
-      const h = await tick('heal', () => heal(llm, slice, journey, at, bundle, note, r.vars));
+      const { h, next, why } = await healChecked(at, bundle, note);
       const hadNote = !!notDriverReason;
       notDriverReason = undefined;
       log(`heal @${at} [${h.verdict}]: ${h.reason}`);
@@ -315,26 +380,33 @@ export async function runAgent(feature: string, laneDir: string, log: (l: string
         continue;
       }
       if (h.verdict === 'app') {
+        // A claim is checked against the SOURCE first: re-planned journeys share the slice, so a wrong slice
+        // "confirms" itself. Refuted with a citation → it is the journey's error; heal with that evidence.
+        const v = await tick('verify', () => verifyClaim(h.reason, h.evidence));
+        log(`  source check of the product-bug claim: ${v.verdict} — ${v.evidence.slice(0, 200)}`);
+        history.push(`source check of the product-bug claim at step ${at}: ${v.verdict}: ${v.evidence}`);
+        if (v.verdict === 'test') {
+          notDriverReason = undefined;
+          const again = await healChecked(at, bundle, `The product-bug claim "${h.reason}" was CHECKED AGAINST THE SOURCE and is wrong: ${v.evidence}. The app does what its code says; the journey (or the slice it trusted) expected the wrong thing. Patch the journey to the behaviour the source shows, keeping the same coverage.`);
+          if (again.next && again.h.patch) {
+            journey = { ...again.next, basedOn: sliceKey };
+            save();
+            report.heals.push({ at, reason: `source check: ${again.h.reason}`, lesson: again.h.lesson?.trim() || undefined });
+            r = await tick('execute', () => execute(journey, ctx, sniff, { from: at, vars: r.vars }));
+            continue;
+          }
+          await escalate(`stalled at step ${at} after a refuted product-bug claim: ${again.why ?? again.h.reason}`);
+          continue;
+        }
         // One model's opinion is not a bug report: confirmed only when a separately planned journey hits it too.
         appClaims.add(level);
         if (appClaims.size >= 2) return { ...report, status: 'app-bug', stoppedBecause: `product bug confirmed by ${appClaims.size} independently planned journeys, last at step ${at}: ${h.reason} (evidence: ${h.evidence ?? '-'})` };
         await escalate(`healer claims a product bug at step ${at} (${h.reason}); re-planning to confirm it independently`);
         continue;
       }
-      const key = h.patch ? JSON.stringify(h.patch) : '';
-      if (!h.patch || patches.has(key)) {
-        await escalate(`healer ${h.patch ? 'repeated an earlier patch' : 'gave no patch'} at step ${at}`);
-        continue;
-      }
-      patches.add(key);
-      const next = applyPatch(journey, h.patch);
-      if (assertions(next) < coverage) {
-        await escalate(`heal patch at step ${at} would drop coverage (${assertions(next)} assertions < ${coverage}); the journey must reach its goal, not end early`);
-        continue;
-      }
-      const bad = lint(next, slice, Object.values(snapshots)).filter((x) => x.level === 'error');
-      if (bad.length) {
-        await escalate(`heal patch at step ${at} rejected by the checker: ${bad.map((b) => b.message).join('; ')}`);
+      // The healer got its rejection back once and still could not: that is a true stall.
+      if (why || !next || !h.patch) {
+        await escalate(`stalled at step ${at}: ${why ?? 'no usable patch'}`);
         continue;
       }
       journey = { ...next, basedOn: sliceKey };
@@ -361,6 +433,36 @@ export async function runAgent(feature: string, laneDir: string, log: (l: string
     const rv = await tick('review', () => review({ llm, journey, firstPlan, slice, corpus, observed, evidence, file: join(laneDir, 'features', `${name}.review.md`) }));
     report.review = { pass: rv.pass, issues: rv.issues.length };
     log(`review gate: ${rv.pass ? 'PASS' : 'FAIL'} (${rv.issues.length} finding(s)) → features/${name}.review.md`);
+    // Flagged steps are healed one by one (the gate names step and problem); only findings with no step
+    // (missing coverage, wrong intent) need the whole journey rethought.
+    const flagged = rv.issues.filter((x) => x.step !== undefined && (x.kind === 'ungrounded' || x.kind === 'masked' || x.kind === 'vacuous'));
+    // Step-tied findings first, always: a re-plan for them throws away the fixed steps and brings new weak ones
+    // (run 19: 16 findings → 25). Missing coverage / intent alone go to a re-plan once no step is flagged.
+    if (!rv.pass && flagged.length) {
+      const steps = [...new Set(flagged.map((x) => x.step!))].sort((a, b) => b - a); // last first: earlier indexes stay valid
+      let stuck: string | undefined;
+      for (const at of steps) {
+        const detail = flagged.filter((x) => x.step === at).map((x) => `${x.kind}: ${x.detail}`).join(' | ');
+        log(`  review heal @${at}: ${detail.slice(0, 140)}`);
+        const bundle = { error: `REVIEW GATE: ${detail}`, aria: Object.values(snapshots).join('\n---\n').slice(0, 12_000), api: [], verdict: 'test' };
+        const { h, next, why } = await healChecked(at, bundle, `This step PASSED, but the independent review flagged it. Fix the step so the finding no longer applies (ground literals in the source; make the assertion prove the action). Reviewer: ${rv.fix ?? '-'}`);
+        if (!next) {
+          stuck = why ?? `healer [${h.verdict}] at review step ${at}: ${h.reason}`;
+          break;
+        }
+        journey = { ...next, basedOn: sliceKey };
+        report.heals.push({ at, reason: `review: ${h.reason}`, lesson: h.lesson?.trim() || undefined });
+      }
+      if (!stuck) {
+        save();
+        // Evidence (visible-before, ever-seen) must come from a clean run of the patched journey.
+        evidence.visibleBefore.clear();
+        evidence.everSeen.clear();
+        r = await tick('execute', () => execute(journey, ctx, sniff, { from: 0 }));
+        continue;
+      }
+      history.push(`review heals stalled: ${stuck}`);
+    } else if (!rv.pass && rv.issues.some((x) => x.kind === 'coverage')) history.push(`review: missing coverage, no step flagged; the re-plan must ADD steps for: ${rv.issues.filter((x) => x.kind === 'coverage').map((x) => x.detail).join('; ')}, keeping every existing step that passed`);
     if (!rv.pass) {
       await escalate(`review gate failed: ${rv.issues.map((x) => `${x.kind}${x.step !== undefined ? '@' + x.step : ''}: ${x.detail}`).join(' | ').slice(0, 1_500)}. Reviewer asks: ${rv.fix ?? '-'}`);
       continue;
@@ -413,6 +515,11 @@ export function confirm(laneDir: string, featureFile: string, feature: string, a
  *  2. each worker probes its features' screens (its own tab), then fires ALL their plans at once;
  *  3. each worker executes its features one after another while the remaining plans finish.
  */
+const VERIFY_SYSTEM = `You check a claimed product bug against the app's SOURCE CODE (read-only: Grep/Glob/Read). Find the code that decides the behaviour in the claim (handlers, navigation after save, validation rules, messages).
+- "test": the source deliberately does what the app did (cite it): the test's expectation was wrong.
+- "app": the source intends something else than what the app did (cite it), or the code is clearly broken.
+Reply with ONLY {"verdict":"app"|"test","evidence":"file:line and a one-line quote/paraphrase of what the code does"}`;
+
 export async function runMany(features: string[], laneDir: string, log: (l: string) => void = console.log): Promise<AgentReport[]> {
   const cfg: LaneConfig = (await import(join(laneDir, 'agent.config.ts'))).default;
   const state = join(laneDir, '.omniqa', 'agent');

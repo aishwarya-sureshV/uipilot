@@ -1,7 +1,7 @@
 import type { Page } from 'playwright';
 import { DriverGap, locate, nodes, type Driver, type Verdict } from '@omniqa/driver-utils';
-import { asRegex, describeStep, toTarget, type Journey, type JTarget, type Step } from './dsl.ts';
-import { goHome } from './probe.ts';
+import { asRegex, describeStep, samePath, toTarget, type Journey, type JTarget, type Step } from './dsl.ts';
+import { arriveByRoute, goHome } from './probe.ts';
 import type { Slice } from './slice.ts';
 
 // ⑥ execute — no LLM. Runs a journey on ONE held page. Setup that isn't under test goes through the
@@ -20,28 +20,55 @@ export type ExecCtx = { d: Driver; page: Page; slice: Slice; artifacts: string; 
 const ASSERT = new Set(['see', 'gone', 'text', 'page']);
 
 /** The bearer token and API origin the app is using right now, taken from its own traffic. */
+/** The credentials the app's own API calls carry: Authorization (any scheme), token / api-key / auth /
+ *  CSRF headers, X-Requested-With, and the cookie. api steps reuse exactly that set. */
+export const authHeaders = (h: Record<string, string>): Record<string, string> =>
+  Object.fromEntries(Object.entries(h).filter(([k]) => /^(authorization|cookie|x-requested-with)$|token|api[-_]?key|auth|csrf|xsrf/i.test(k) && !/^(sec-|access-control-)/i.test(k)));
+
 export class TokenSniffer {
-  auth?: string;
+  /** Credential headers of the last authenticated API call (undefined until one is seen). */
+  headers?: Record<string, string>;
   origin?: string;
+  get auth() {
+    return this.headers ? Object.values(this.headers).join(' ') : undefined;
+  }
   private timer?: NodeJS.Timeout;
   /** Keep the one session alive while the tab is held (LLM calls can idle it past the app's timeout). */
   keepAlive(call: string | undefined, everyMs = 60_000) {
     if (!call || this.timer) return;
     const [method, path] = call.split(/\s+/);
     this.timer = setInterval(() => {
-      if (this.auth && this.origin) fetch(new URL(path, this.origin), { method, headers: { Authorization: this.auth } }).catch(() => {});
+      if (this.headers && this.origin) fetch(new URL(path, this.origin), { method, headers: this.headers }).catch(() => {});
     }, everyMs);
     this.timer.unref();
   }
   constructor(page: Page) {
     page.on('request', (r) => {
-      const a = r.headers()['authorization'];
-      if (a && /^bearer\s/i.test(a)) {
-        this.auth = a;
-        this.origin = new URL(r.url()).origin;
-      }
+      if (r.resourceType() !== 'fetch' && r.resourceType() !== 'xhr') return;
+      r.allHeaders()
+        .then((all) => {
+          const h = authHeaders(all);
+          // Only a call that carries a credential (not just a cookie-less X-Requested-With) counts.
+          if (!Object.keys(h).some((k) => !/^x-requested-with$/i.test(k))) return;
+          this.headers = h;
+          this.origin = new URL(r.url()).origin;
+        })
+        .catch(() => {});
     });
   }
+}
+
+/** "/clients" → "/api/v1/clients" when a known endpoint (slice or live traffic) is the same one under a
+ *  prefix: the checker accepts either spelling, so the call must use the one the app serves. */
+export function withKnownPrefix(method: string, path: string, eps: { method: string; path: string }[]): string {
+  const segs = (p: string) => (p.trim().split(/\s+/)[0] ?? '').split('?')[0].split('/').filter(Boolean);
+  const mine = segs(path);
+  const match = (e: { path: string }) => samePath(e.path, path) && segs(e.path).length > mine.length;
+  const same = eps.filter((e) => e.method.toUpperCase() === method.toUpperCase() && match(e));
+  const best = (same.length ? same : eps.filter(match)).sort((a, b) => segs(b.path).length - segs(a.path).length)[0];
+  if (!best) return path;
+  const prefix = segs(best.path).slice(0, segs(best.path).length - mine.length);
+  return '/' + [...prefix, ...mine].join('/') + (path.includes('?') ? path.slice(path.indexOf('?')) : '');
 }
 
 /** ${ns}, ${i}, ${it.id}, ${seeded.0.item.id}: a lone ${x} keeps x's type; inside text it's stringified. */
@@ -145,6 +172,7 @@ export async function runStep(s: Step, ctx: ExecCtx, sniff: TokenSniffer, vars: 
       if (!screen) throw new Error(`unknown screen ${s.screen}`);
       await goHome(d, page, slice.home, ctx.reset);
       for (const l of screen.reach) await d.tap(l);
+      await arriveByRoute(page, screen.reach, screen.route);
       return;
     }
     case 'tap':
@@ -199,7 +227,8 @@ export async function runStep(s: Step, ctx: ExecCtx, sniff: TokenSniffer, vars: 
     }
     case 'api': {
       if (!sniff.auth || !sniff.origin) throw new Error('api: no API token seen yet. Put a UI step that loads data (e.g. open a screen and fetch its list) before the first api step');
-      const [method, rawPath] = s.call.trim().split(/\s+/);
+      const [method, shortPath] = s.call.trim().split(/\s+/);
+      const rawPath = withKnownPrefix(method, shortPath, slice.endpoints);
       const items = s.each ? (render(`\${${s.each}}`, vars) as unknown[]) : undefined;
       if (s.each && !Array.isArray(items)) throw new Error(`api: each "${s.each}" is not a list`);
       const runs = items ?? Array.from({ length: s.repeat ?? 1 }, (_x, k) => k + 1);
@@ -209,11 +238,19 @@ export async function runStep(s: Step, ctx: ExecCtx, sniff: TokenSniffer, vars: 
         const body = s.body === undefined ? undefined : render(s.body, scope);
         const url = new URL(String(render(rawPath, scope)), sniff.origin);
         for (const [k, v] of Object.entries((render(s.query ?? {}, scope) as Record<string, unknown>) ?? {})) url.searchParams.set(k, String(v));
-        const res = await fetch(url, { method, headers: { Authorization: sniff.auth, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+        // No silent redirects: a followed 302 to the login/SPA page reads as "200 + HTML" and hides lost auth.
+        const res = await fetch(url, { method, redirect: 'manual', headers: { Accept: 'application/json', ...sniff.headers, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
         const text = await res.text();
+        if (res.status >= 300 && res.status < 400) throw new ApiError(`api ${method} ${url.pathname}: ${res.status} redirect to ${res.headers.get('location') ?? '?'} (the API call was not accepted as authenticated, or the path is not an API route)`, res.status);
         const want = s.status;
         if (want ? res.status !== want : !res.ok) throw new ApiError(`api ${method} ${url.pathname}: ${res.status} ${text.slice(0, 300)}`, res.status);
-        out.push(text ? JSON.parse(text) : null);
+        let json: unknown = null;
+        try {
+          json = text ? JSON.parse(text) : null;
+        } catch {
+          throw new ApiError(`api ${method} ${url.pathname}: ${res.status} but the body is not JSON (${res.headers.get('content-type') ?? 'no content-type'}): ${text.replace(/\s+/g, ' ').slice(0, 200)} (not an API route, or the request lacked the app's API headers)`, res.status);
+        }
+        out.push(json);
       }
       if (s.as) vars[s.as] = s.repeat || s.each ? out : out[0];
       return;

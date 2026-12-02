@@ -19,8 +19,10 @@ test('unknown screen and endpoint are errors that list the valid ones', () => {
   assert.match(issues[0].message, /list/);
   assert.match(issues[1].message, /POST \/thing\/create/);
 });
-test('missing required body field is an error; path params count as present', () => {
-  assert.match(lint(j([{ do: 'api', call: 'POST /thing/create', body: { name: 'a' } }]), slice, [snap])[0].message, /requires type/);
+test('missing required body field is a warning (the slice may misread defaults); path params count as present', () => {
+  const [w] = lint(j([{ do: 'api', call: 'POST /thing/create', body: { name: 'a' } }]), slice, [snap]);
+  assert.equal(w.level, 'warn');
+  assert.match(w.message, /may require type/);
   assert.deepEqual(lint(j([{ do: 'api', call: 'POST /thing/7/revoke' }]), slice, [snap]), []);
 });
 test('regex targets are tested against snapshot NAMES (quoted YAML), unseen labels only warn', () => {
@@ -37,4 +39,44 @@ test('render keeps types for lone variables and stringifies inside text', () => 
 test('JSON regex strings become RegExp targets', () => assert.deepEqual(toTarget({ role: 'button', name: '/^A/i' }), { role: 'button', name: /^A/i, nth: undefined }));
 test('an undefined variable fails loudly and lists what exists', () => {
   assert.throws(() => render('${wl.items.0.name}', { wl: { items: [{ id: 1, linkName: 'L' }] } }), /wl\.items\.0 has \[id, linkName\], no "name"/);
+});
+
+test('required dotted fields are found in nested bodies and array items', async () => {
+  const { hasField } = await import('../src/dsl.ts');
+  assert.ok(hasField({ settings: { currency_id: '1' } }, 'settings.currency_id'));
+  assert.ok(hasField({ 'settings.currency_id': '1' }, 'settings.currency_id'));
+  assert.ok(hasField({ contacts: [{ email: 'a@b.c' }] }, 'contacts.*.email'));
+  assert.ok(!hasField({ settings: {} }, 'settings.currency_id'));
+  assert.ok(!hasField({ contacts: [{}] }, 'contacts.*.email'));
+});
+
+test('endpoints match across an API prefix and any parameter spelling, but not across resources', async () => {
+  const { samePath } = await import('../src/dsl.ts');
+  assert.ok(samePath('/clients', '/api/v1/clients'));
+  assert.ok(samePath('/api/v1/clients/:id', '/api/v1/clients/${c.id}'));
+  assert.ok(samePath('/clients/{id}', '/api/v1/clients/abc123'));
+  assert.ok(!samePath('/clients', '/api/v1/invoices'));
+  assert.ok(!samePath('/clients/:id', '/clients'));
+  assert.ok(!samePath('/config/create', '/x/config/create/extra'));
+});
+
+test('api steps reuse whatever credential headers the app sends, not only Bearer', async () => {
+  const { authHeaders } = await import('../src/exec.ts');
+  assert.deepEqual(authHeaders({ 'x-api-token': 't', 'x-requested-with': 'XMLHttpRequest', accept: '*/*', 'content-type': 'x' }), { 'x-api-token': 't', 'x-requested-with': 'XMLHttpRequest' });
+  assert.deepEqual(authHeaders({ authorization: 'Bearer x', cookie: 's=1', 'x-xsrf-token': 'k', 'sec-fetch-mode': 'cors' }), { authorization: 'Bearer x', cookie: 's=1', 'x-xsrf-token': 'k' });
+});
+
+test('a slice path carrying notes still matches the plain call', async () => {
+  const { samePath } = await import('../src/dsl.ts');
+  assert.ok(samePath("/api/v1/clients (routes/api.php Route::resource 'clients' -> ClientController@store)", '/api/v1/clients'));
+});
+
+test('an api call missing the API prefix is sent to the path the app serves', async () => {
+  const { withKnownPrefix } = await import('../src/exec.ts');
+  const eps = [{ method: 'POST', path: '/api/v1/clients' }, { method: 'GET', path: '/api/v1/clients' }, { method: 'POST', path: '/api/v1/clients/bulk' }];
+  assert.equal(withKnownPrefix('POST', '/clients', eps), '/api/v1/clients');
+  assert.equal(withKnownPrefix('DELETE', '/clients/${it.id}', eps), '/api/v1/clients/${it.id}'); // prefix from a sibling route
+  assert.equal(withKnownPrefix('GET', '/invoices', eps), '/invoices'); // unknown resource: unchanged
+  assert.equal(withKnownPrefix('POST', '/clients/bulk', eps), '/api/v1/clients/bulk');
+  assert.equal(withKnownPrefix('GET', '/api/v1/clients?x=1', eps), '/api/v1/clients?x=1');
 });

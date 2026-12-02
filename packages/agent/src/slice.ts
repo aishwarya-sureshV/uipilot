@@ -129,10 +129,13 @@ export async function buildSlice(feature: string, roots: string[], llm: Llm, cac
 }
 
 const AGENT = `You are mapping ONE feature of an app for a tester, the way a developer would: search the source with Grep/Glob, Read the files that matter, follow imports, routes and API calls to the backend handlers and their validation. Do NOT read the whole tree; stop once you can fill the JSON accurately (typically 10-40 files).
-Cover: the feature's screens and form modes, how a user reaches them from the start screen, every endpoint they call with body fields and validation messages, and OTHER screens that show or change the same data (add those with a "related" field).
-Also return "sources": the ABSOLUTE path of every file this answer relies on.
+Cover: the screen the user starts from (usually the entity's LIST, e.g. the Clients list with its New button and search; ALWAYS its own entry in "screens"), the feature's screens and form modes, how a user reaches them from the start screen, every endpoint they call with body fields and validation messages, and OTHER screens that show or change the same data (add those with a "related" field).
+Also return "sources": the ABSOLUTE path of every file this answer relies on (never empty).
+"reach" is tapped literally by a robot: each entry is ONLY the exact visible label of one control, as rendered (resolve i18n keys to their English text). No notes, no parentheses, no "or", no placeholders like <client row>; for "open any row" write the literal "*row*". Every reach starts AT THE START SCREEN: its first entry is the navigation item that leads to the feature (e.g. ["Clients","New Client"], never just ["New Client"]); do not repeat the home label itself. "home" is the exact visible label of the start screen's own navigation item (e.g. "Dashboard"), not a generic word.
 
 `;
+
+export const cleanLabel = (l: string) => (/^<.*>$|\brow\b.*>|^\*row\*$/i.test(l.trim()) ? '*row*' : l.replace(/\s*\(.*?\)\s*/g, ' ').split(/\s+or\s+|;/)[0].replace(/^["'«]|["'»]$/g, '').trim());
 
 /** A path the agent named (absolute, root-relative, or relative to a root's parent dirs) → root-relative, if it exists. */
 export function sourceRel(roots: string[], f: string): string | undefined {
@@ -158,6 +161,15 @@ async function agentSlice(feature: string, roots: string[], llm: Llm, cacheDir: 
   if (d.sources?.length && !sources.length) opts.log?.(`slice: none of the agent's ${d.sources.length} source path(s) resolved under the roots, e.g. ${d.sources[0]}`);
   if (!d.screens?.length && !d.endpoints?.length) throw new Error(`slice: the discovery agent found nothing for "${feature}" in ${roots.join(', ')}`);
   const { needMore: _n, sources: _s, ...rest } = d;
+  // A label is tapped literally: drop prose a model may still add ("Invoices (nav)", "Save or Cancel").
+  // A path is a path: "/api/v1/clients (routes/api.php → store)" → "/api/v1/clients", and the method alone in "method".
+  for (const e of rest.endpoints ?? []) {
+    const m = /^\s*(GET|POST|PUT|PATCH|DELETE)\s+/i.exec(e.path ?? '');
+    if (m && !e.method) e.method = m[1].toUpperCase();
+    e.path = (e.path ?? '').replace(/^\s*(GET|POST|PUT|PATCH|DELETE)\s+/i, '').trim().split(/\s+/)[0];
+    e.method = String(e.method ?? '').trim().split(/\s+/)[0].toUpperCase();
+  }
+  for (const sc of rest.screens ?? []) sc.reach = (sc.reach ?? []).map(cleanLabel).filter((l, i) => l && !(i === 0 && l === (rest.home ?? 'Home')));
   const home = String(rest.home ?? 'Home').split(/\s*[(.;,]/)[0].replace(/^["']|["']$/g, '').trim() || 'Home';
   const slice: Slice = { ...rest, screens: rest.screens ?? [], endpoints: rest.endpoints ?? [], notes: rest.notes ?? [], home, feature, sources };
   mkdirSync(join(cacheDir, 'slices'), { recursive: true });
@@ -211,7 +223,9 @@ export function unionMerge<T extends Pick<Slice, 'screens' | 'endpoints' | 'note
     }
     endpoints.set(ep(e), { ...cur, body: [...body.values()], validations: uniq([...cur.validations, ...(e.validations ?? [])]), success: cur.success || e.success, permission: cur.permission || e.permission, purpose: cur.purpose || e.purpose, file: cur.file || e.file });
   }
-  const sk = (s: Screen) => (s.route || s.title || s.id).toLowerCase().replace(/[^a-z0-9/]+/g, '');
+  // Same route AND same title = the same screen named twice (batch drafts); one route can host several
+  // screens (list + full form + checklist on /clients/new, dialogs with no route), so route alone is not enough.
+  const sk = (s: Screen) => (s.route && s.title ? `${s.route}|${s.title}` : s.id).toLowerCase().replace(/[^a-z0-9/|]+/g, '');
   const screens = new Map(a.screens.map((s) => [sk(s), { ...s }]));
   for (const s of b.screens ?? []) {
     const cur = screens.get(sk(s));

@@ -43,6 +43,12 @@ RULES:
 - Server messages often appear in a dialog: after "see" the message, tap the dialog's dismiss button.
 - Use "open" to start, and again only to jump to a different screen. Dialogs, row actions and form submits are reached by tapping.
 - The journey must be runnable top to bottom in one browser session, by one user.
+ASSERTIONS MUST PROVE SOMETHING (an independent review rejects the journey otherwise):
+- An assertion proves the action right before it: it must NOT already be true before that action (after a rename, look for the NEW name; after filtering, first see a row, then assert it is "gone").
+- "gone" only for something that WAS on screen earlier in the run.
+- Assert text that identifies ONE thing: "\${ns} Client" also matches "\${ns} Client 2"; use a regex anchored to the whole label or a unique name.
+- Literals come from the source/slice or the live screens, never from guesses; keep the expected messages of the slice.
+- Cleanup ends with an assertion that this run's records are gone (e.g. a filtered GET that returns none).
 Reply with ONLY the journey JSON.`;
 
 const REPAIR = `The engine's checker rejected your journey. Fix exactly these problems and reply with the COMPLETE corrected journey JSON only.`;
@@ -57,6 +63,7 @@ Verdicts:
   Before saying "app": confirm in the FULL JOURNEY that an earlier step really performed the action whose effect is missing (e.g. a rename before filtering by the new name), and that the API request carried the values the journey intended. If either is not true, it is "test" (or "driver").
 TIMING IS NEVER A JOURNEY FIX: if the cause is that something had not loaded/rendered/settled yet (a spinner, "Loading…", options arriving late, an animation), the verdict is "driver" — do not add waits, extra opens, "gone Loading" steps or retries to the journey.
 COVERAGE IS FIXED: your patch must not remove assertions (see/gone/text/page) or cut the journey short; a patch that lowers the journey's assertion count is rejected. Replace a wrong assertion with a correct one.
+A replacement assertion must still prove its action: not already true before it, identifying one thing (anchored or unique text), grounded in the source or the live screen.
 NEVER weaken the journey to make it pass: do not delete or loosen an assertion of verbatim product behaviour; fix how the journey gets there, or say "app".
 Two separate things, never mixed:
 - "recover": ONE-OFF steps that fix the CURRENT page state left by the failure (e.g. close a picker that is still open, tap a dialog's button visible in the snapshot). They run once now and are NOT saved.

@@ -187,8 +187,20 @@ export class Driver {
     return false;
   }
 
-  fill(t: Target, value: string) {
+  async fill(t: Target, value: string) {
     this.fillValue = value;
+    // Flutter web can give a field's NAME only to a zero-size proxy <input> while the visible editor is
+    // anonymous. Focusing the proxy is the platform's own accessibility path (what a screen reader does):
+    // the field activates and takes the keys. Only when nothing named is on screen, after a short settle.
+    const proxy = async () => {
+      const ns = await nodes(locate(this.page, t));
+      return ns.some((n) => n.inView) ? undefined : ns.find((n) => n.input && !n.disabled);
+    };
+    if ((await proxy()) && (await this.page.waitForTimeout(500), await proxy())) {
+      const n = (await proxy())!;
+      await typeAt(this.page, n, value, () => locate(this.page, t).nth(n.i).focus());
+      return this.pass(undefined);
+    }
     return this.run('fill', t, (n) => typeAt(this.page, n, value));
   }
 
@@ -235,8 +247,21 @@ export class Driver {
   }
 
   text(t: Target) {
-    // A text field's text is what is typed in it, not its label.
-    return this.run('text', t, async (n, el) => (n.input || n.role === 'textbox' ? (await el.evaluate((e) => (e as HTMLInputElement).value ?? '').catch(() => '')) || n.name : n.name));
+    // A text field's text is what is typed in it, never its label: a semantics textbox may wrap the real
+    // <input>, or Flutter keeps the value on the editing element it laid over the field.
+    const value = (e: Element) => {
+      const own = (e as HTMLInputElement).value;
+      if (own) return own;
+      const inner = e.querySelector('input,textarea') as HTMLInputElement | null;
+      if (inner?.value) return inner.value;
+      const r = e.getBoundingClientRect();
+      const over = [...document.querySelectorAll('input,textarea')].find((x) => {
+        const q = x.getBoundingClientRect();
+        return q.width > 2 && Math.abs(q.x - r.x) < r.width && Math.abs(q.y - r.y) < r.height;
+      }) as HTMLInputElement | undefined;
+      return over?.value ?? (e.getAttribute('aria-valuetext') || '');
+    };
+    return this.run('text', t, async (n, el) => (n.input || n.role === 'textbox' ? await el.evaluate(value).catch(() => '') : n.name));
   }
 
   press(key: string) {
@@ -573,10 +598,16 @@ const FIXES: Partial<Record<Signature, Fix>> = {
     }
   },
   VIRTUALISED: async (d, _s, loc) => {
-    // Down first (the usual case), then back up past the start: the row may sit above the scroll position.
-    for (let i = 0; i < 36 && (await nodes(loc(d.page))).filter((n) => n.inView).length === 0; i++) {
-      await wheel(d.page, i < 12 ? 400 : -400);
+    // Down until the content stops moving, then up until it stops again: the row may sit above the
+    // scroll position. A page that doesn't scroll costs two wheels, not dozens.
+    let dy = 400;
+    for (let i = 0; i < 60 && (await nodes(loc(d.page))).filter((n) => n.inView).length === 0; i++) {
+      const before = await fingerprint(d.page);
+      await wheel(d.page, dy);
       await d.page.waitForTimeout(250);
+      if ((await fingerprint(d.page)) !== before) continue;
+      if (dy < 0) break;
+      dy = -400;
     }
   },
   STALE_LABEL: async (d) => {

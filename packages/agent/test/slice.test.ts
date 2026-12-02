@@ -76,3 +76,21 @@ test('agent source paths resolve whether absolute, root-relative or repo-relativ
   assert.equal(sourceRel([root], 'ui/nope.dart'), undefined);
   assert.equal(sourceRel([root], '../../etc/passwd'), undefined);
 });
+
+test('reach labels from discovery are cleaned to what a robot can tap', async () => {
+  const { cleanLabel } = await import('../src/slice.ts');
+  assert.equal(cleanLabel('Dashboard (sidebar)'), 'Dashboard');
+  assert.equal(cleanLabel('Invoices (nav entry; label not visible in code)'), 'Invoices');
+  assert.equal(cleanLabel('<client row>'), '*row*');
+  assert.equal(cleanLabel('New Client (when the Free plan cap is reached)'), 'New Client');
+  assert.equal(cleanLabel('Save or Cancel'), 'Save');
+  assert.equal(cleanLabel('Enter Payment'), 'Enter Payment');
+});
+
+test('screens sharing a route stay apart when their titles differ (list, full form and checklist on one route)', async () => {
+  const { unionMerge } = await import('../src/slice.ts');
+  const sc = (id: string, route: string, title: string) => ({ id, route, title, controls: [], apis: [], reach: [] });
+  const a = { screens: [sc('list-new', '/clients/new', 'Clients'), sc('form', '/clients/new', 'New Client'), sc('dlg', '', 'Create client')], endpoints: [], notes: [] } as any;
+  const m = unionMerge(a, { screens: [sc('checklist', '/clients/new', 'Setup checklist'), sc('dlg2', '', 'Create client')] } as any);
+  assert.deepEqual(m.screens.map((s: any) => s.id), ['list-new', 'form', 'dlg', 'checklist', 'dlg2']);
+});

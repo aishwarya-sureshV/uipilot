@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { asRegex, describeStep, type Journey, type JTarget, type Step } from './dsl.ts';
 import type { Evidence } from './exec.ts';
 import { walk } from './find.ts';
@@ -18,8 +19,35 @@ const literalOf = (t: JTarget): string | undefined => (typeof t === 'string' ? t
 /** The whole source corpus, once per review: grounding checks are substring/regex tests against it. */
 export function sourceCorpus(roots: string[]): string {
   const parts: string[] = [];
-  for (const r of roots) for (const f of walk(r)) parts.push(readFileSync(f, 'utf8'));
+  const seen = new Set<string>();
+  const add = (f: string) => {
+    if (seen.has(f)) return;
+    seen.add(f);
+    parts.push(readFileSync(f, 'utf8'));
+  };
+  for (const r of roots) for (const f of walk(r)) add(f);
+  // UI text usually lives in translation files outside the code roots (assets/i18n/*.json, l10n/*.arb,
+  // lang/en/*.php, res/values/strings.xml): take those from each root's project too.
+  for (const p of new Set(roots.map(projectOf))) for (const f of walk(p)) if (LOCALE.test(f) && !/[\\/](vendor|third_party|bower_components)[\\/]/.test(f) && englishOrNeutral(f)) add(f);
   return parts.join('\n');
+}
+
+const LOCALE = /[\\/](i18n|l10n|locales?|lang|langs|translations?|strings|messages)[\\/]|\.arb$|strings\.xml$|\.po$/i;
+// ponytail: English only (the lanes run en). A lane in another language would need its locale here.
+/** A translation file in English, or with no locale in its name (base / pending strings): not de/, ru_RU.json, values-fr/. */
+export function englishOrNeutral(f: string): boolean {
+  // the locale is a whole segment (de/, ru_RU.json) or a suffix (app_en.arb, values-fr/), region in capitals
+  const code = f.split(/[\\/]/).slice(-2).map((x) => /(?:^|[_.-])([a-z]{2})(?:[_-](?:[A-Z]{2}|[A-Z][a-z]{3}))?$/.exec(x.replace(/\.[a-z]+$/i, ''))?.[1]).find(Boolean);
+  return !code || code === 'en';
+}
+
+/** The nearest ancestor that looks like a project root (manifest file), else the root itself. */
+function projectOf(root: string): string {
+  for (let d = root, i = 0; i < 6; i++, d = dirname(d)) {
+    if (['package.json', 'pubspec.yaml', 'composer.json', 'pom.xml', 'build.gradle', 'go.mod', 'Cargo.toml', 'pyproject.toml', 'Gemfile'].some((m) => existsSync(join(d, m)))) return d;
+    if (dirname(d) === d) break;
+  }
+  return root;
 }
 
 /** Literals the journey ASSERTS or CHOOSES (typed field values are inputs and may be invented). */
@@ -87,6 +115,7 @@ const COVERAGE = ['empty state', 'validation error from the server', 'create via
 
 const SYSTEM = `You are the REVIEWER of an automated UI journey that already passed. You did not write it. Your job is to catch what a passing run cannot show: missing coverage, assertions that prove nothing, and expectations that were bent to match the app.
 For each coverage case, decide from the journey's steps: "yes" (a real action + a real assertion of its effect), "vacuous" (only an assertion that would pass anyway), "missing", or "n/a" (the feature has no such thing, per the slice).
+HOW THE ENGINE RUNS (do not flag what it already guarantees): an "api" step FAILS the run on any non-2xx response (or on any status other than its "status"), so a passed api step proves the call succeeded; "repeat"/"each" fail on the first bad call. "see"/"text" wait up to 8s for the target; "gone" passes only after the target stays absent for 1.6s. Cleanup failures are logged, not fatal. Literals were already checked against the source (translation files included) by a deterministic grounding pass: flag a literal only with a concrete reason.
 Fail the review if any case the slice supports is "missing" or "vacuous", or if a flagged issue below is real. Give fix instructions a planner can follow.
 Reply with ONLY: {"cases":[{"case":"","covered":"yes|vacuous|missing|n/a","steps":[0]}],"problems":[""],"pass":true,"fix":"what the journey must add or change"}`;
 

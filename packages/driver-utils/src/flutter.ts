@@ -42,7 +42,15 @@ export type SemState = {
 
 /** Every node matching a target by name — ghosts included. Filtering is the caller's decision. */
 export function locate(page: Page, t: Target): Locator {
-  if (typeof t === 'string') return page.getByRole('button', { name: t, exact: true }).or(page.getByLabel(t, { exact: true })).or(page.getByText(t, { exact: true }));
+  if (typeof t === 'string') {
+    // Flutter nav items can append a shortcut hint drawn with icon placeholders (U+FFFC):
+    // "Clients   ￼ then ￼\nClients". Such a name still means "Clients"; a plain "Recurring Invoices" does not.
+    const decorated = new RegExp(`^(?=.*\uFFFC).*\\s${t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'su');
+// Role-based: these names are often text content (no aria-label), so getByLabel can't see them. A selected
+    // nav item is exposed as a group, not a button.
+    const nav = (['button', 'group', 'link', 'tab', 'menuitem'] as const).map((role) => page.getByRole(role, { name: decorated })).reduce((a, b) => a.or(b));
+    return page.getByRole('button', { name: t, exact: true }).or(page.getByLabel(t, { exact: true })).or(page.getByText(t, { exact: true })).or(nav);
+  }
   if ('vision' in t) throw new Error('vision targets go through the vision instance, not the semantics driver');
   if ('role' in t) return page.getByRole(t.role, { name: t.name, exact: typeof t.name === 'string' });
   if ('label' in t) return page.getByLabel(t.label, { exact: true }).or(page.getByRole('textbox', { name: t.label, exact: true }));
@@ -51,7 +59,10 @@ export function locate(page: Page, t: Target): Locator {
     // Table rows and pagers carry their text only in a group's combined label ("INV-0001 Acme $10.00 Draft"):
     // a whole-word run inside an accessible name counts too.
     const inName = typeof t.text === 'string' ? new RegExp(`(^|[^\\p{L}\\p{N}])${t.text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\p{L}\\p{N}])`, 'u') : t.text;
-    return page.getByText(t.text, { exact }).or(page.getByLabel(t.text, { exact })).or(page.getByLabel(inName));
+    // A row's text is often split across child nodes / line breaks ("QC⏎Name⏎United States · #0001"): hasText
+    // matches the node's whole text, whitespace-normalised, so a regex spanning the parts still finds it.
+    const whole = typeof t.text === 'string' ? page.locator('flt-semantics', { hasText: inName }) : page.locator('flt-semantics', { hasText: t.text });
+    return page.getByText(t.text, { exact }).or(page.getByLabel(t.text, { exact })).or(page.getByLabel(inName)).or(whole);
   }
   return page.getByTestId(t.testId);
 }
@@ -161,8 +172,9 @@ export async function tapAt(page: Page, n: Node, holdMs = 0) {
  * take focus, clear by Backspace (select-all shortcuts get dropped by Flutter's editing sync), type
  * with a per-key delay, then read the value back.
  */
-export async function typeAt(page: Page, n: Node, value: string) {
-  await tapAt(page, n);
+export async function typeAt(page: Page, n: Node, value: string, focus?: () => Promise<void>) {
+  if (focus) await focus();
+  else await tapAt(page, n);
   await page.waitForFunction(() => {
     const a = document.activeElement;
     return a instanceof HTMLInputElement || a instanceof HTMLTextAreaElement;
@@ -182,17 +194,26 @@ export async function typeAt(page: Page, n: Node, value: string) {
     return last;
   };
   await page.waitForTimeout(150); // ponytail: Flutter attaches its text-input connection async with no DOM signal; raise if keys get lost
-  for (let round = 0; round < 5 && (await settled()).length > 0; round++) {
-    await page.keyboard.press('End');
-    const len = (await read()).length;
-    for (let i = 0; i < len; i++) await page.keyboard.press('Backspace');
-  }
-  if ((await settled()).length > 0) throw new Error(`could not clear the field (still holds "${await read()}")`);
-  await page.keyboard.type(value, { delay: 25 });
-  const got = await settled();
+  const clear = async () => {
+    for (let round = 0; round < 5 && (await settled()).length > 0; round++) {
+      await page.keyboard.press('End');
+      const len = (await read()).length;
+      for (let i = 0; i < len; i++) await page.keyboard.press('Backspace');
+    }
+    if ((await settled()).length > 0) throw new Error(`could not clear the field (still holds "${await read()}")`);
+  };
   // Input masks reformat as you type ("123456789012" → "1234 5678 9012", "1500" → "15.00"): same characters, different separators.
   const bare = (x?: string) => (x ?? '').replace(/[^\p{L}\p{N}]/gu, '');
-  if (got !== value && bare(got) !== bare(value)) throw new Error(`TYPING: typed "${value}" but the field holds "${got}"`);
+  // A busy page can drop a keystroke (Flutter syncs its editor async): verify, then retype slower, then insert whole.
+  let got = '';
+  for (const how of [25, 80, 'insert'] as const) {
+    await clear();
+    if (how === 'insert') await page.keyboard.insertText(value);
+    else await page.keyboard.type(value, { delay: how });
+    got = await settled();
+    if (got === value || bare(got) === bare(value)) return;
+  }
+  throw new Error(`TYPING: typed "${value}" but the field holds "${got}"`);
 }
 
 /** Wheel-scroll the content under the viewport centre (Flutter scrollables only build what's on screen). */
